@@ -81,8 +81,10 @@ const (
 	// flowTTL is how long a sign-in may take, from leaving the site to coming
 	// back. It matches the provider's longest authorization request
 	// (store.AuthRequestMaxLife): a first sign-up includes reading an email.
-	flowTTL      = 2 * time.Hour
-	leeway       = 30 * time.Second
+	flowTTL = 2 * time.Hour
+	leeway  = 30 * time.Second
+	// sessionTTL is how long a session lasts without a visit. It is an idle
+	// window, not a cap: each token refresh moves the expiry this far ahead.
 	sessionTTL   = 30 * 24 * time.Hour
 	fetchTimeout = 10 * time.Second
 	// endSessionTimeout bounds the call to the provider at sign-out, so a
@@ -463,6 +465,9 @@ func (c *Client) requireUser(next http.Handler, anonymous http.HandlerFunc) http
 				return
 			}
 			sess = fresh
+			// The refresh slid the session's expiry; the cookie follows it. Set
+			// here, per request, because the refresh itself is shared.
+			session.SetCookie(w, sess.ID, sess.ExpiresAt, !c.cfg.Insecure)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKey{}, sess)))
 	})
@@ -534,6 +539,12 @@ func (c *Client) refresh(ctx context.Context, sess *session.Session) error {
 	}
 	if tokens.IDToken != "" {
 		sess.IDToken = tokens.IDToken
+	}
+	// A visit renews the session: it ends only after sessionTTL without one.
+	// Sliding here, not on every request, costs one write per access-token
+	// lifetime.
+	if next := time.Now().Add(sessionTTL); next.After(sess.ExpiresAt) {
+		sess.ExpiresAt = next
 	}
 	return c.cfg.Sessions.Put(ctx, sess)
 }

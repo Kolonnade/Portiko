@@ -129,6 +129,33 @@ func TestExpiryAndPrune(t *testing.T) {
 	}
 }
 
+// A refresh slides a session's expiry by putting it again; the row's expiry,
+// which Get and Prune both go by, must move with it.
+func TestPutSlidesExpiry(t *testing.T) {
+	s, _, _ := newStore(t, key(1))
+	ctx := context.Background()
+	sess := sample("sliding", "sub", "")
+	sess.ExpiresAt = time.Now().Add(time.Second).UTC().Truncate(time.Microsecond)
+	if err := s.Put(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	sess.ExpiresAt = time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Microsecond)
+	if err := s.Put(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // past the first expiry
+	got, err := s.Get(ctx, "sliding")
+	if err != nil {
+		t.Fatalf("a slid session expired at its old time: %v", err)
+	}
+	if !got.ExpiresAt.Equal(sess.ExpiresAt) {
+		t.Errorf("ExpiresAt = %v, want %v", got.ExpiresAt, sess.ExpiresAt)
+	}
+	if n, err := s.Prune(ctx); err != nil || n != 0 {
+		t.Errorf("Prune = %d, %v; want 0", n, err)
+	}
+}
+
 func TestDeleteForLogout(t *testing.T) {
 	s, _, _ := newStore(t, key(1))
 	ctx := context.Background()

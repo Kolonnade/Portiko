@@ -1092,7 +1092,7 @@ func TestConcurrentRequestsRefreshOnce(t *testing.T) {
 	h.tokenCalls.Store(0)
 
 	var wg sync.WaitGroup
-	var failed atomic.Int32
+	var failed, renewed atomic.Int32
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func() {
@@ -1102,6 +1102,9 @@ func TestConcurrentRequestsRefreshOnce(t *testing.T) {
 				failed.Add(1)
 			}
 			if r != nil {
+				if sessionCookie(r) != nil {
+					renewed.Add(1)
+				}
 				r.Body.Close()
 			}
 		}()
@@ -1112,6 +1115,117 @@ func TestConcurrentRequestsRefreshOnce(t *testing.T) {
 	}
 	if n := h.tokenCalls.Load(); n != 1 {
 		t.Fatalf("token endpoint called %d times, want 1", n)
+	}
+	// The refresh is shared, but every waiting request renews its own cookie.
+	if n := renewed.Load(); n != 10 {
+		t.Errorf("%d of 10 responses renewed the session cookie, want all", n)
+	}
+}
+
+// sessionCookie is the site session cookie a response sets, or nil.
+func sessionCookie(r *http.Response) *http.Cookie {
+	for _, ck := range r.Cookies() {
+		if ck.Name == session.CookieName {
+			return ck
+		}
+	}
+	return nil
+}
+
+// A person who keeps visiting stays signed in: on day 29 of a session whose
+// refresh token, provider SSO session and authentication are all nearly 30 days
+// old, a visit renews the site session, its cookie and the refresh token for
+// another 30 days.
+func TestActiveSessionSlides(t *testing.T) {
+	h := newHarness(t)
+	h.register("regular@example.com")
+	s := h.newSite("slides")
+	resp, _ := h.client.Get(s.url + "/")
+	resp.Body.Close()
+
+	ctx := context.Background()
+	sess := h.siteSession(s)
+	sess.AccessExpiry = time.Now().Add(-time.Minute)
+	sess.ExpiresAt = time.Now().Add(time.Hour) // day 29 and change
+	if err := s.sessions.Put(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Pool().Exec(ctx, `UPDATE refresh_tokens
+		   SET expires_at = now() + interval '1 hour', auth_time = now() - interval '29 days'`); err != nil {
+		t.Fatal(err)
+	}
+	// The person has not been back to the provider itself in that time.
+	if _, err := h.db.Pool().Exec(ctx, `UPDATE sso_sessions SET expires_at = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := h.client.Get(s.url + "/api/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("visit on day 29: %d, want 200", r.StatusCode)
+	}
+	day31 := time.Now().Add(29 * 24 * time.Hour)
+	ck := sessionCookie(r)
+	if ck == nil {
+		t.Fatal("the refresh did not renew the session cookie")
+	}
+	if ck.Expires.Before(day31) {
+		t.Errorf("cookie expires %v, want about 30 days from now", ck.Expires)
+	}
+	if got := h.siteSession(s).ExpiresAt; got.Before(day31) {
+		t.Errorf("session expires %v, want about 30 days from now", got)
+	}
+	var live time.Time
+	if err := h.db.Pool().QueryRow(ctx, `SELECT max(expires_at) FROM refresh_tokens
+		  WHERE revoked_at IS NULL AND rotated_at IS NULL`).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live.Before(day31) {
+		t.Errorf("current refresh token expires %v, want about 30 days from now", live)
+	}
+}
+
+// A session nobody visits for 30 days is gone, and a request that needs no
+// refresh does not rewrite the cookie.
+func TestIdleSessionExpires(t *testing.T) {
+	h := newHarness(t)
+	h.register("idle@example.com")
+	s := h.newSite("idle")
+	resp, _ := h.client.Get(s.url + "/")
+	resp.Body.Close()
+
+	r, err := h.client.Get(s.url + "/api/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK || sessionCookie(r) != nil {
+		t.Fatalf("fresh session: %d, cookie %v; want 200 and no cookie", r.StatusCode, sessionCookie(r))
+	}
+
+	sess := h.siteSession(s)
+	sess.AccessExpiry = time.Now().Add(-time.Minute)
+	sess.ExpiresAt = time.Now().Add(-time.Second)
+	if err := s.sessions.Put(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	h.tokenCalls.Store(0)
+	r, err = h.client.Get(s.url + "/api/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("idle 30 days: %d, want 401", r.StatusCode)
+	}
+	if ck := sessionCookie(r); ck != nil && ck.MaxAge >= 0 {
+		t.Errorf("an expired session renewed its cookie: %v", ck)
+	}
+	if n := h.tokenCalls.Load(); n != 0 {
+		t.Errorf("an expired session refreshed its tokens (%d token calls)", n)
 	}
 }
 

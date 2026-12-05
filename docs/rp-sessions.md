@@ -60,6 +60,17 @@ store.
 A row that no configured key opens reads as signed out (`session.ErrNotFound`),
 not as an error, and is logged once per read.
 
+## Lifetime
+
+A session lasts 30 days without a visit, not 30 days from sign-in. Each time a
+visit refreshes the access token (at most once per access-token lifetime, about
+15 minutes), the session's expiry and the cookie's `Expires` move to 30 days
+from then. There is no absolute cap: a person who keeps visiting stays signed
+in until they sign out, are signed out from the provider (back-channel logout,
+end of session, deactivation), or their refresh tokens are revoked. The window
+counts from the last refresh rather than the last request, so a visitor can
+lose up to one access-token lifetime of it.
+
 ## Pruning
 
 `Get` never returns an expired session. Expired rows stay in the table until
@@ -73,8 +84,8 @@ scheduler can call `Prune` instead.
 2. Rows are resealed under the new key the next time they are written (sign-in,
    token refresh, profile change). Rows that are not written keep opening with
    the old key.
-3. After the session lifetime (30 days) has passed, every live row has been
-   written since step 1 or has expired. Remove the old key.
+3. After 30 days, every live row has been written since step 1 (a session in
+   use is rewritten at each token refresh) or has expired. Remove the old key.
 
 A key that leaked needs no grace period: deploy without it, and every session
 sealed under it signs out.
