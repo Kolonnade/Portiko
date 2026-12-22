@@ -133,7 +133,11 @@ func (s *Service) VerifyCode(ctx context.Context, email, code string) (*Verified
 		// answer stays generic.
 		return nil, fmt.Errorf("%w: %w", ErrAuthFailed, err)
 	}
+	return s.beginEnrollment(ctx, pending)
+}
 
+// beginEnrollment starts the ceremony a verified code or an approval allows.
+func (s *Service) beginEnrollment(ctx context.Context, pending *store.PendingRegistration) (*VerifiedRegistration, error) {
 	// Registration may have been closed since the code was sent. Ask again, and
 	// answer like a bad code so nothing new is revealed.
 	if pending.Purpose == "registration" && s.policy != nil {
@@ -154,6 +158,10 @@ func (s *Service) VerifyCode(ctx context.Context, email, code string) (*Verified
 		existing, err := s.db.ByIdentifier(ctx, "email", pending.Email)
 		if err != nil {
 			logStep(ctx, "register: loading account for recovery", err)
+			return nil, ErrAuthFailed
+		}
+		if !pending.For(existing.ID) {
+			logStep(ctx, "register: the approved account no longer holds the address", nil)
 			return nil, ErrAuthFailed
 		}
 		creds, err := s.db.ByUser(ctx, existing.ID)
@@ -272,6 +280,10 @@ func (s *Service) FinishRegistration(ctx context.Context, challenge []byte, resp
 			logStep(ctx, "register: loading account to extend", err)
 			return nil, nil, ErrAuthFailed
 		}
+		if !pending.For(existing.ID) {
+			logStep(ctx, "register: the approved account no longer holds the address", nil)
+			return nil, nil, ErrAuthFailed
+		}
 		rec.UserID = existing.ID
 		hold := time.Now().Add(RecoveryHold).UTC()
 		rec.RestrictedUntil = &hold
@@ -281,7 +293,7 @@ func (s *Service) FinishRegistration(ctx context.Context, challenge []byte, resp
 		}
 		user2 = existing
 	} else {
-		user2, err = s.db.FinishRegistration(ctx, pending.Email, rec, sessionData.UserID)
+		user2, err = s.db.FinishRegistration(ctx, pending.Email, !pending.Approved, rec, sessionData.UserID)
 		if err != nil {
 			logStep(ctx, "register: finishing registration", err)
 			return nil, nil, ErrAuthFailed

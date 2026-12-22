@@ -213,7 +213,8 @@ func (p *Pages) Emails(w http.ResponseWriter, r *http.Request) {
 		"Emails":      viewEmails(emails),
 		"Primary":     primary,
 		"Max":         limit,
-		"CanAdd":      len(emails) < limit,
+		"CanAdd":      len(emails) < limit && !p.auth.noMail,
+		"NoMail":      p.auth.noMail,
 		"ReauthUntil": reauthUntil(&a.Session),
 		"HeldUntil":   heldUntil(&a.Session),
 		// An account with a password may confirm a change with it.
@@ -337,6 +338,7 @@ func (p *Pages) SignIn(w http.ResponseWriter, r *http.Request) {
 	if p.auth.onEvent != nil {
 		p.auth.emitFor(r, flow, p.auth.clientFor(r.Context(), id), StagePageShown, OutcomeOK, "", "server")
 	}
+	approvedEmail, recovering := p.auth.approval(r)
 	p.render(w, http.StatusOK, "signin.html", map[string]any{
 		"ServiceName":   p.cfg.ServiceName,
 		"ReturnTo":      returnTo,
@@ -346,7 +348,12 @@ func (p *Pages) SignIn(w http.ResponseWriter, r *http.Request) {
 		"Adding":        len(list) > 0,
 		"Create":        create,
 		"CodeRequired":  p.cfg.RegistrationMode() == config.RegistrationCode && !p.auth.policySet,
-		"EmailFrom":     codeSender(p.cfg.EmailFrom),
+		// This browser holds an approval (docs/approvals.md): the page opens on
+		// creating a passkey for this address, with no code.
+		"Approved":   approvedEmail,
+		"Recovering": recovering,
+		"NoMail":     p.auth.noMail,
+		"EmailFrom":  codeSender(p.cfg.EmailFrom),
 		// PASSWORDS=allow: offer a password sign-in beside the passkey button,
 		// and a password beside the passkey once the code is accepted.
 		"Passwords":   p.cfg.PasswordsAllowed(),

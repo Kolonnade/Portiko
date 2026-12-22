@@ -76,20 +76,29 @@ func (d *DB) SweepExpired(ctx context.Context) (int64, error) {
 
 // PendingRegistration is an email awaiting its one-time code.
 type PendingRegistration struct {
-	Email     string
-	Token     string
-	Code      string
-	Attempts  int
-	Purpose   string
+	Email    string
+	Token    string
+	Code     string
+	Attempts int
+	Purpose  string
+	// Approved: the embedding site vouched for the holder of Token, so no code
+	// was sent and Code is empty.
+	Approved bool
+	// UserID is the account an approved recovery is for, else 0.
+	UserID    int64
 	ExpiresAt time.Time
 }
+
+// For reports whether the row may recover this account: an emailed code goes
+// with the address, an approval only with the account it was made for.
+func (p *PendingRegistration) For(userID int64) bool { return !p.Approved || p.UserID == userID }
 
 // CreatePending records an email mid-registration or mid-recovery.
 func (d *DB) CreatePending(ctx context.Context, p PendingRegistration) error {
 	_, err := d.pool.Exec(ctx,
-		`INSERT INTO pending_registrations (email, token, code, purpose, expires_at)
-		 VALUES ($1, $2, $3, $4, $5)`,
-		NormalizeEmail(p.Email), p.Token, p.Code, p.Purpose, p.ExpiresAt)
+		`INSERT INTO pending_registrations (email, token, code, purpose, approved, user_id, expires_at)
+		 VALUES ($1, $2, NULLIF($3, ''), $4, $5, NULLIF($6, 0::bigint), $7)`,
+		NormalizeEmail(p.Email), p.Token, p.Code, p.Purpose, p.Approved, p.UserID, p.ExpiresAt)
 	return err
 }
 
@@ -133,7 +142,7 @@ func (d *DB) VerifyPendingCode(ctx context.Context, email, code string) (*Pendin
 		`UPDATE pending_registrations
 		    SET attempts = attempts + 1
 		  WHERE id = (SELECT id FROM pending_registrations
-		               WHERE email = $1 ORDER BY id DESC LIMIT 1)
+		               WHERE email = $1 AND NOT approved ORDER BY id DESC LIMIT 1)
 		 RETURNING email, token, COALESCE(code, ''), attempts, purpose, expires_at`,
 		email).Scan(&p.Email, &p.Token, &p.Code, &p.Attempts, &p.Purpose, &p.ExpiresAt)
 	if err != nil {
@@ -159,9 +168,9 @@ func (d *DB) VerifyPendingCode(ctx context.Context, email, code string) (*Pendin
 func (d *DB) PendingByToken(ctx context.Context, token string) (*PendingRegistration, error) {
 	var p PendingRegistration
 	err := d.pool.QueryRow(ctx,
-		`SELECT email, token, COALESCE(code, ''), attempts, purpose, expires_at
+		`SELECT email, token, COALESCE(code, ''), attempts, purpose, approved, COALESCE(user_id, 0), expires_at
 		   FROM pending_registrations WHERE token = $1`, token).
-		Scan(&p.Email, &p.Token, &p.Code, &p.Attempts, &p.Purpose, &p.ExpiresAt)
+		Scan(&p.Email, &p.Token, &p.Code, &p.Attempts, &p.Purpose, &p.Approved, &p.UserID, &p.ExpiresAt)
 	if err != nil {
 		return nil, norm(err)
 	}

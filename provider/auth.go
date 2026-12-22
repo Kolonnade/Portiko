@@ -27,6 +27,7 @@ import (
 type Auth struct {
 	// policySet: a RegistrationPolicy replaces the invitation code.
 	policySet bool
+	noMail    bool // Options.NoMail
 	cfg       *config.Config
 	db        *store.DB
 	svc       *accounts.Service
@@ -58,6 +59,11 @@ func generic(w http.ResponseWriter) {
 // turns a new address away the answer is 403 registration_refused with the
 // policy's message in error_description (docs/registration.md).
 func (h *Auth) StartRegistration(w http.ResponseWriter, r *http.Request) {
+	if h.noMail {
+		h.emit(r, StageCodeSent, OutcomeFail, ErrRegistrationRefused)
+		mailOff(w)
+		return
+	}
 	var body struct {
 		Email         string `json:"email"`
 		BootstrapCode string `json:"bootstrap_code"`
@@ -203,6 +209,9 @@ func (h *Auth) establishSession(w http.ResponseWriter, r *http.Request, user *st
 		slog.ErrorContext(r.Context(), "adding session", "err", err)
 		writeError(w, http.StatusInternalServerError, &kitprotocol.Error{Code: kitprotocol.ErrServerError})
 		return
+	}
+	if approvalToken(r) != "" && (stage == StagePasskeyCreateDone || stage == StagePasswordSet) {
+		h.clearApproval(w)
 	}
 	SetSSOCookie(w, h.cfg.BasePath(), token, time.Now().Add(store.SessionTTL), !h.cfg.DevInsecure)
 	h.emit(r, stage, OutcomeOK, "")

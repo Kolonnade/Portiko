@@ -80,6 +80,8 @@ func Router(d Deps) http.Handler {
 	})
 	api.HandleFunc("POST /accounts/v1/register/start", limited("register.start", emailFromBody, d.Auth.StartRegistration))
 	api.HandleFunc("POST /accounts/v1/register/verify", limited("register.verify", emailFromBody, d.Auth.VerifyCode))
+	// The approval cookie is 256 random bits, so this needs no guessing budget.
+	api.HandleFunc("POST /accounts/v1/register/approved", d.Auth.BeginApproved)
 	api.HandleFunc("POST /accounts/v1/register/finish", d.Auth.FinishRegistration)
 	// The password stands in for the passkey at the end of a verified code, so
 	// it needs no budget of its own: the token it carries is single-use.

@@ -41,6 +41,12 @@ type Options struct {
 	// Mailer delivers one-time codes and new-passkey notices. Nil uses SMTP
 	// when configured, otherwise the log.
 	Mailer Mailer
+	// NoMail says this site sends no email. The sign-in page offers no emailed
+	// codes, register/start and emails/add are refused, and the notices of
+	// account changes are dropped. New accounts and recovery then need
+	// ApproveRegistration and ApproveRecovery (docs/approvals.md). Mailer is
+	// ignored.
+	NoMail bool
 	// RegistrationPolicy decides at runtime whether an address with no account
 	// may create one. It is called at the start of registration with the
 	// normalized email, before any code is mailed or row stored, and never for
@@ -66,6 +72,7 @@ type Options struct {
 type Provider struct {
 	cfg     *Config
 	db      *store.DB
+	auth    *Auth
 	limiter *limiter
 	handler http.Handler
 }
@@ -124,7 +131,9 @@ func New(ctx context.Context, cfg *Config, opts Options) (*Provider, error) {
 			}
 		}
 	}
-	if len(cfg.TestMailDomains) > 0 {
+	if opts.NoMail {
+		m = mailer.None{}
+	} else if len(cfg.TestMailDomains) > 0 {
 		slog.Warn("TEST_MAIL_DOMAINS is set: sign-in codes for these domains are written to the log, not emailed. Never set this on a production deployment.",
 			"domains", strings.Join(cfg.TestMailDomains, ","))
 		m = &mailer.TestDomains{Domains: cfg.TestMailDomains, Next: m}
@@ -134,7 +143,7 @@ func New(ctx context.Context, cfg *Config, opts Options) (*Provider, error) {
 		profiles = builtinProfiles{db: db}
 	}
 
-	auth := &Auth{policySet: opts.RegistrationPolicy != nil, cfg: cfg, db: db, svc: accounts.New(cfg, db, wa, m, opts.RegistrationPolicy), ring: ring, profiles: profiles, onEvent: opts.OnSignInEvent}
+	auth := &Auth{noMail: opts.NoMail, policySet: opts.RegistrationPolicy != nil, cfg: cfg, db: db, svc: accounts.New(cfg, db, wa, m, opts.RegistrationPolicy), ring: ring, profiles: profiles, onEvent: opts.OnSignInEvent}
 	st := &storage{db: db, ring: ring, cfg: cfg, profiles: profiles, ended: auth.notifyLogout}
 
 	opOpts := []op.Option{
@@ -216,7 +225,7 @@ func New(ctx context.Context, cfg *Config, opts Options) (*Provider, error) {
 		Health:    health,
 		Limiter:   rl,
 	})
-	return &Provider{cfg: cfg, db: db, limiter: rl, handler: mountedAt(cfg.BasePath(), router)}, nil
+	return &Provider{cfg: cfg, db: db, auth: auth, limiter: rl, handler: mountedAt(cfg.BasePath(), router)}, nil
 }
 
 // mountedAt serves router under base. At the root (base "") it is router itself.

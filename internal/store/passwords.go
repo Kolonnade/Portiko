@@ -178,8 +178,8 @@ func takePending(ctx context.Context, tx pgx.Tx, token string) (*PendingRegistra
 	var p PendingRegistration
 	err := tx.QueryRow(ctx,
 		`DELETE FROM pending_registrations WHERE token = $1
-		 RETURNING email, token, COALESCE(code, ''), attempts, purpose, expires_at`, token).
-		Scan(&p.Email, &p.Token, &p.Code, &p.Attempts, &p.Purpose, &p.ExpiresAt)
+		 RETURNING email, token, COALESCE(code, ''), attempts, purpose, approved, COALESCE(user_id, 0), expires_at`, token).
+		Scan(&p.Email, &p.Token, &p.Code, &p.Attempts, &p.Purpose, &p.Approved, &p.UserID, &p.ExpiresAt)
 	if err != nil {
 		return nil, norm(err)
 	}
@@ -231,6 +231,9 @@ func (d *DB) FinishPasswordEnrollment(ctx context.Context, token, purpose, hash 
 		if err != nil {
 			return nil, err
 		}
+		if !p.For(u.ID) {
+			return nil, ErrNotFound
+		}
 		replaced, err := setPasswordTx(ctx, tx, u.ID, hash, recoveryHold)
 		if err != nil {
 			return nil, err
@@ -249,8 +252,8 @@ func (d *DB) FinishPasswordEnrollment(ctx context.Context, token, purpose, hash 
 			return nil, fmt.Errorf("store: inserting user: %w", err)
 		}
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO identifiers (user_id, kind, value, verified_at, is_primary)
-			 VALUES ($1, 'email', $2, now(), TRUE)`, u.ID, p.Email); err != nil {
+			`INSERT INTO identifiers (user_id, kind, value, verified_at, is_primary, confirmed)
+			 VALUES ($1, 'email', $2, now(), TRUE, $3)`, u.ID, p.Email, !p.Approved); err != nil {
 			return nil, fmt.Errorf("store: inserting identifier: %w", err)
 		}
 		if _, err := setPasswordTx(ctx, tx, u.ID, hash, nil); err != nil {

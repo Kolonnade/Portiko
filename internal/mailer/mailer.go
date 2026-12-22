@@ -5,6 +5,7 @@
 package mailer
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/mail"
@@ -133,6 +134,17 @@ func (s *Stdout) SendPasswordChanged(to string, n PasswordNotice) error {
 		"to", to, "change", string(n.Change), "recovery", n.Recovery, "when", n.When, "review", n.ReviewURL)
 	return nil
 }
+
+// None sends nothing, for a site with no mail service. Unlike Stdout it never
+// writes a code or an address to the log.
+type None struct{}
+
+func (None) SendCode(string, string) error                    { return errNoMail }
+func (None) SendPasskeyAdded(string, PasskeyNotice) error     { return nil }
+func (None) SendEmailChanged(string, EmailNotice) error       { return nil }
+func (None) SendPasswordChanged(string, PasswordNotice) error { return nil }
+
+var errNoMail = errors.New("mailer: this site sends no email")
 
 // TestDomains writes messages for a few test domains to the log and passes
 // every other message to Next.

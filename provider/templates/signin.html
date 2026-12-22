@@ -14,9 +14,20 @@
   .muted { opacity: .7; font-size: .9rem; }
 </style>
 
-<h1>{{if .Adding}}Add another account{{else}}Sign in to {{.ServiceName}}{{end}}</h1>
+<h1>{{if .Approved}}{{if .Recovering}}Get back into {{.ServiceName}}{{else}}Create your {{.ServiceName}} account{{end}}{{else if .Adding}}Add another account{{else}}Sign in to {{.ServiceName}}{{end}}</h1>
 
-<div id="passkey" class="step on">
+{{if .Approved}}
+<div id="approvedStep" class="step on">
+  <p>{{if .Recovering}}Add a new way to sign in as{{else}}You will sign in as{{end}} <strong>{{.Approved}}</strong>.</p>
+  <button id="approvedPasskey">Create a passkey</button>
+  <p class="muted">Recommended: nothing to remember, and it cannot be phished.</p>
+  {{if .Passwords}}<button id="approvedPassword" type="button">Set a password</button>
+  <p class="muted">For a device that cannot use passkeys.</p>{{end}}
+  <p class="muted">Already have an account? <a href="#" id="approvedSignIn">Sign in</a>.</p>
+</div>
+{{end}}
+
+<div id="passkey" class="step{{if not .Approved}} on{{end}}">
   <button id="usePasskey">Use a passkey</button>
   {{if .Passwords}}
   <form id="passwordSignIn">
@@ -28,7 +39,8 @@
     <button type="submit">Sign in with password</button>
   </form>
   {{end}}
-  <p class="muted">{{if .Passwords}}New here, or forgot your password?{{else}}Or{{end}} <a href="#" id="showEmail">sign in with your email</a>.</p>
+  {{if .NoMail}}<p class="muted">New here, or can’t sign in? Ask whoever runs this site for a link.</p>{{else}}
+  <p class="muted">{{if .Passwords}}New here, or forgot your password?{{else}}Or{{end}} <a href="#" id="showEmail">sign in with your email</a>.</p>{{end}}
   {{if .Adding}}<p class="muted"><a href="{{.Base}}/">Back to your accounts</a></p>{{end}}
 </div>
 
@@ -85,6 +97,8 @@ const RETURN_TO = {{.ReturnTo}};
 const ADDING = {{.Adding}};
 const CREATE = {{.Create}};
 const PASSWORDS = {{.Passwords}};
+const APPROVED = {{.Approved}};
+const NO_MAIL = {{.NoMail}};
 // FLOW ties this attempt's steps together for the deployment's sign-in events;
 // EVENTS says whether anything is listening.
 const FLOW = {{.FlowID}};
@@ -111,9 +125,9 @@ const show = id => document.querySelectorAll('.step')
 let pending = null;
 const freshSignal = () => { if (pending) pending.abort(); pending = new AbortController(); return pending.signal; };
 
-document.getElementById('showEmail').onclick = e => { e.preventDefault(); show('emailStep'); };
+if (!NO_MAIL) document.getElementById('showEmail').onclick = e => { e.preventDefault(); show('emailStep'); };
 // A site asked for a new account: open on the email step.
-if (CREATE) show('emailStep');
+if (CREATE && !APPROVED && !NO_MAIL) show('emailStep');
 
 document.getElementById('usePasskey').onclick = async () => {
   msg('Waiting for your passkey…');
@@ -136,6 +150,7 @@ document.getElementById('usePasskey').onclick = async () => {
     });
   } catch (e) {
     report('passkey_signin_finished', e);
+    if (NO_MAIL) { msg('That did not work. Try again.'); return; }
     msg('That did not work. Try your email instead.');
     show('emailStep');
   }
@@ -170,10 +185,7 @@ document.getElementById('verify').onclick = async () => {
   if (!r.ok) { msg('That code did not work.'); return; }
 
   const verified = await r.json();
-  const options = verified.creation_options.publicKey;
-  options.challenge = b64uToBuf(options.challenge);
-  options.user.id = b64uToBuf(options.user.id);
-  (options.excludeCredentials || []).forEach(c => c.id = b64uToBuf(c.id));
+  const options = decodeCreation(verified);
 
   if (PASSWORDS && verified.password_token) {
     // The person chooses: a passkey first and recommended, or a password.
@@ -186,6 +198,38 @@ document.getElementById('verify').onclick = async () => {
   }
   await createPasskey(options);
 };
+
+function decodeCreation(verified) {
+  const options = verified.creation_options.publicKey;
+  options.challenge = b64uToBuf(options.challenge);
+  options.user.id = b64uToBuf(options.user.id);
+  (options.excludeCredentials || []).forEach(c => c.id = b64uToBuf(c.id));
+  return options;
+}
+
+// This browser was let in by a link from the site instead of an emailed code.
+if (APPROVED) {
+  const begin = async () => {
+    const r = await fetch('{{.Base}}/accounts/v1/register/approved' + flowQuery, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    if (!r.ok) { msg('This link has run out. Open the link you were given again.'); return null; }
+    const verified = await r.json();
+    passwordToken = verified.password_token || null;
+    return decodeCreation(verified);
+  };
+  document.getElementById('approvedPasskey').onclick = async () => {
+    const options = await begin();
+    if (options) await createPasskey(options);
+  };
+  if (PASSWORDS) document.getElementById('approvedPassword').onclick = async () => {
+    msg('');
+    if (!await begin()) return;
+    document.getElementById('newPasswordEmail').value = APPROVED;
+    show('setPasswordStep');
+  };
+  document.getElementById('approvedSignIn').onclick = e => { e.preventDefault(); msg(''); show('passkey'); };
+}
 
 let passwordToken = null, creationOptions = null;
 
@@ -210,7 +254,7 @@ async function createPasskey(options) {
 if (PASSWORDS) {
   document.getElementById('choosePasskey').onclick = () => createPasskey(creationOptions);
   document.getElementById('choosePassword').onclick = () => { msg(''); show('setPasswordStep'); };
-  document.getElementById('backToChoice').onclick = e => { e.preventDefault(); show('chooseStep'); };
+  document.getElementById('backToChoice').onclick = e => { e.preventDefault(); show(APPROVED ? 'approvedStep' : 'chooseStep'); };
   document.getElementById('setPasswordForm').onsubmit = async e => {
     e.preventDefault();
     msg('Saving…');
@@ -239,6 +283,7 @@ async function finish(url, body) {
     if (window.PublicKeyCredential && PublicKeyCredential.signalUnknownCredential) {
       try { await PublicKeyCredential.signalUnknownCredential({ rpId: out.rp_id, credentialId: out.credential_id }); } catch (e) {}
     }
+    if (NO_MAIL) { msg('That passkey is no longer on an account here.'); return; }
     msg('That passkey is no longer on an account here. Use your email instead.');
     show('emailStep');
     return;

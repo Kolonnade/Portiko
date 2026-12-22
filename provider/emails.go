@@ -173,6 +173,11 @@ func (h *Auth) AddEmail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.noMail {
+		h.emit(r, StageEmailAdded, OutcomeFail, ErrRegistrationRefused)
+		mailOff(w)
+		return
+	}
 	err := h.svc.StartAddEmail(r.Context(), a.UserID, b.Email)
 	switch {
 	case errors.Is(err, accounts.ErrInvalidEmail):

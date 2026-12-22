@@ -65,14 +65,23 @@ func (d *DB) PrimaryEmail(ctx context.Context, userID int64) (string, error) {
 	return email, norm(err)
 }
 
-// FinishRegistration creates the account, its verified email and its first
-// passkey in one transaction.
+// EmailConfirmed reports whether a code sent to an address on an account was
+// ever entered. False means someone the site vouched for typed it.
+func (d *DB) EmailConfirmed(ctx context.Context, email string) (bool, error) {
+	var ok bool
+	err := d.pool.QueryRow(ctx,
+		`SELECT confirmed FROM identifiers WHERE kind = 'email' AND value = $1`, NormalizeEmail(email)).Scan(&ok)
+	return ok, norm(err)
+}
+
+// FinishRegistration creates the account, its email and its first passkey in
+// one transaction. confirmed is false when no code proved the address.
 //
 // It is one method, not four, because a partial failure must leave nothing
 // behind. A user row with no credential is an account nobody can ever sign in
 // to — and because enrollment is the only way to get a credential, it would
 // also permanently block that email from registering again.
-func (d *DB) FinishRegistration(ctx context.Context, email string, cred passkey.StoredCredential, handle []byte) (*User, error) {
+func (d *DB) FinishRegistration(ctx context.Context, email string, confirmed bool, cred passkey.StoredCredential, handle []byte) (*User, error) {
 	email = NormalizeEmail(email)
 
 	tx, err := d.pool.Begin(ctx)
@@ -100,8 +109,8 @@ func (d *DB) FinishRegistration(ctx context.Context, email string, cred passkey.
 	}
 
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO identifiers (user_id, kind, value, verified_at, is_primary)
-		 VALUES ($1, 'email', $2, now(), TRUE)`, u.ID, email); err != nil {
+		`INSERT INTO identifiers (user_id, kind, value, verified_at, is_primary, confirmed)
+		 VALUES ($1, 'email', $2, now(), TRUE, $3)`, u.ID, email, confirmed); err != nil {
 		return nil, fmt.Errorf("store: inserting identifier: %w", err)
 	}
 

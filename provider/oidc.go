@@ -329,7 +329,8 @@ func (s *storage) SetUserinfoFromRequest(ctx context.Context, info *oidc.UserInf
 		}
 		if email, ok := claims[protocol.ClaimEmail].(string); ok {
 			info.Email = email
-			info.EmailVerified = oidc.Bool(true)
+			confirmed, _ := claims[protocol.ClaimEmailVerified].(bool)
+			info.EmailVerified = oidc.Bool(confirmed)
 		}
 	}
 	return nil
@@ -405,7 +406,8 @@ func (s *storage) claimsFor(ctx context.Context, subject string, scopes []string
 		if u, err := s.db.BySubject(ctx, subject); err == nil {
 			if email, err := s.db.PrimaryEmail(ctx, u.ID); err == nil && email != "" {
 				claims[protocol.ClaimEmail] = email
-				claims[protocol.ClaimEmailVerified] = true
+				confirmed, err := s.db.EmailConfirmed(ctx, email)
+				claims[protocol.ClaimEmailVerified] = err == nil && confirmed
 			}
 		}
 	}
@@ -425,7 +427,8 @@ func (s *storage) fillUserinfo(ctx context.Context, info *oidc.UserInfo, subject
 		case protocol.ClaimEmail:
 			info.Email, _ = v.(string)
 		case protocol.ClaimEmailVerified:
-			info.EmailVerified = oidc.Bool(true)
+			confirmed, _ := v.(bool)
+			info.EmailVerified = oidc.Bool(confirmed)
 		case protocol.ClaimUpdatedAt:
 			if n, ok := v.(int64); ok {
 				info.UpdatedAt = oidc.FromTime(time.Unix(n, 0))
