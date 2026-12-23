@@ -89,3 +89,28 @@ func TestRateLimitNonExemptAddressIsStillLimited(t *testing.T) {
 		}
 	}
 }
+
+// A per-IP budget is charged to an IPv6 /64, so one customer's block is one
+// bucket and 2^64 addresses cannot each get a fresh budget. IPv4 is itself.
+func TestRateLimitKeyGroupsIPv6ByPrefix(t *testing.T) {
+	cases := map[string]string{
+		"2001:db8::1":         "2001:db8::/64",
+		"2001:db8::dead:beef": "2001:db8::/64",
+		"2001:db8:0:1::1":     "2001:db8:0:1::/64",
+		"203.0.113.7":         "203.0.113.7",
+		"::ffff:203.0.113.7":  "203.0.113.7", // IPv4-mapped
+		"not-an-address":      "not-an-address",
+	}
+	for in, want := range cases {
+		if got := rateLimitKey(in); got != want {
+			t.Errorf("rateLimitKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Two addresses in the same /64 share a key; two in different /64s do not.
+	if rateLimitKey("2001:db8::1") != rateLimitKey("2001:db8::2") {
+		t.Error("two addresses in one /64 got different keys")
+	}
+	if rateLimitKey("2001:db8::1") == rateLimitKey("2001:db8:0:1::1") {
+		t.Error("addresses in different /64s shared a key")
+	}
+}

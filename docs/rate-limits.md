@@ -63,7 +63,10 @@ Two layers, because they catch different things.
 
 - **Per-IP, in process** (`sethvargo/go-limiter`). A flood from one address lands
   on one replica and is cheapest to stop there, and a limiter that needs a
-  database round trip per request is itself a way to exhaust the database.
+  database round trip per request is itself a way to exhaust the database. An
+  IPv6 caller is charged as its `/64`, the block one customer is typically given,
+  so an attacker cannot draw a fresh budget from each of a `/64`'s addresses; an
+  IPv4 address is charged as itself.
 - **Per-address, in Postgres.** This is the one that bounds what can be done to a
   single account, and an attacker spreading requests across replicas would
   otherwise get each replica's budget. Fixed windows, so one row per

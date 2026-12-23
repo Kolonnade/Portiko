@@ -142,7 +142,7 @@ func (l *limiter) wrap(name string, lim limit, address func(*http.Request) strin
 			return
 		}
 		if s := l.buckets[name]; s != nil && ip != "" {
-			_, _, reset, ok, err := s.Take(r.Context(), name+"|"+ip)
+			_, _, reset, ok, err := s.Take(r.Context(), name+"|"+rateLimitKey(ip))
 			if err != nil {
 				slog.ErrorContext(r.Context(), "rate limiter failed", "endpoint", name, "err", err)
 				writeError(w, http.StatusInternalServerError, &kitprotocol.Error{Code: kitprotocol.ErrServerError})
@@ -216,6 +216,25 @@ func limited(w http.ResponseWriter, r *http.Request, endpoint, which string, ret
 	writeError(w, http.StatusTooManyRequests, &kitprotocol.Error{Code: ErrRateLimited})
 }
 
+// rateLimitKey is the address a per-IP budget is charged to. An IPv6 host is
+// charged as its /64, the block a single ISP customer is typically given, so an
+// attacker with a /64 cannot get a fresh budget from each of its 2^64 addresses.
+// An IPv4 address, and anything unparseable (a test server, a unix socket), is
+// charged as itself.
+func rateLimitKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		if p, err := addr.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return addr.String()
+}
+
 // emailFromBody reads the address out of a JSON body without consuming it.
 //
 // The body is read, parsed and put back, because the handler behind this needs it
@@ -234,7 +253,11 @@ func emailFromBody(r *http.Request) string {
 	var body struct {
 		Email string `json:"email"`
 	}
-	if json.Unmarshal(blob, &body) != nil {
+	// Decode the first JSON value and stop, exactly as the handlers behind this
+	// do (json.Decoder.Decode). json.Unmarshal would reject a body with trailing
+	// bytes and return no address, which skipped the per-address budget while the
+	// handler still read the address and acted on it.
+	if json.NewDecoder(bytes.NewReader(blob)).Decode(&body) != nil {
 		return ""
 	}
 	return body.Email
