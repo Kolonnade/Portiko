@@ -138,7 +138,7 @@ func (s *storage) AuthRequestByCode(ctx context.Context, code string) (op.AuthRe
 }
 
 func (s *storage) SaveAuthCode(ctx context.Context, id, code string) error {
-	return s.db.SaveAuthCode(ctx, id, code)
+	return s.db.SaveAuthCode(ctx, id, code, completionFrom(ctx))
 }
 
 func (s *storage) DeleteAuthRequest(ctx context.Context, id string) error {
@@ -569,8 +569,10 @@ func (c *client) ClockSkew() time.Duration             { return 0 }
 
 // callbackURL is where a completed authorization request resumes inside
 // zitadel/oidc, which issues the code.
-func callbackURL(issuer, id string) string {
-	return issuer + "/oauth/authorize/callback?id=" + url.QueryEscape(id)
+// zitadel/oidc. completion is the secret that lets this browser, and no other,
+// collect the code (Login.Resume).
+func callbackURL(issuer, id, completion string) string {
+	return issuer + callbackPath + "?id=" + url.QueryEscape(id) + "&" + completionParam + "=" + url.QueryEscape(completion)
 }
 
 // errAuthRequest lets a stored request carry an error back to its client.

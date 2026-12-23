@@ -32,6 +32,9 @@ type AuthRequest struct {
 	AuthTime time.Time
 	AMR      []string
 	Done     bool
+	// CompletionHash is the hash of the secret held by the browser that
+	// completed the request, empty before completion and once spent.
+	CompletionHash string
 
 	CreatedAt time.Time
 	ExpiresAt time.Time
@@ -63,14 +66,15 @@ const AuthCodeTTL = 60 * time.Second
 const authRequestColumns = `a.id, a.client_id, a.redirect_uri, a.response_type, a.response_mode, a.scopes,
 	a.state, a.nonce, a.prompt, a.max_age, a.login_hint, a.hint_subject, a.code_challenge,
 	a.code_challenge_method, a.user_id, COALESCE(u.subject, ''), COALESCE(a.sid, ''),
-	COALESCE(a.auth_time, 'epoch'::timestamptz), a.amr, a.done, a.created_at, a.expires_at`
+	COALESCE(a.auth_time, 'epoch'::timestamptz), a.amr, a.done,
+	COALESCE(a.completion_hash, ''), a.created_at, a.expires_at`
 
 func scanAuthRequest(row interface{ Scan(...any) error }) (*AuthRequest, error) {
 	var a AuthRequest
 	if err := row.Scan(&a.ID, &a.ClientID, &a.RedirectURI, &a.ResponseType, &a.ResponseMode, &a.Scopes,
 		&a.State, &a.Nonce, &a.Prompt, &a.MaxAge, &a.LoginHint, &a.HintSubject, &a.CodeChallenge,
 		&a.CodeChallengeMethod, &a.UserID, &a.Subject, &a.SID, &a.AuthTime, &a.AMR, &a.Done,
-		&a.CreatedAt, &a.ExpiresAt); err != nil {
+		&a.CompletionHash, &a.CreatedAt, &a.ExpiresAt); err != nil {
 		return nil, norm(err)
 	}
 	return &a, nil
@@ -134,10 +138,15 @@ func (d *DB) ExpiredAuthRequest(ctx context.Context, id string) (*AuthRequest, e
 
 // SaveAuthCode records the code issued for a completed request, and shortens
 // the request's life to the code's.
-func (d *DB) SaveAuthCode(ctx context.Context, id, code string) error {
+//
+// completion is the secret CompleteAuthRequest returned. It is spent in the
+// statement that stores the code, so one completion gives one code, and only to
+// the browser that completed the request.
+func (d *DB) SaveAuthCode(ctx context.Context, id, code, completion string) error {
 	tag, err := d.pool.Exec(ctx,
-		`UPDATE auth_requests SET code_hash = $2, expires_at = now() + $3::interval
-		  WHERE id = $1 AND done`, id, HashToken(code), AuthCodeTTL.String())
+		`UPDATE auth_requests SET code_hash = $2, completion_hash = NULL, expires_at = now() + $3::interval
+		  WHERE id = $1 AND done AND expires_at > now() AND completion_hash = $4`,
+		id, HashToken(code), AuthCodeTTL.String(), HashToken(completion))
 	if err != nil {
 		return err
 	}
@@ -161,22 +170,31 @@ func (d *DB) ConsumeAuthCode(ctx context.Context, code string) (*AuthRequest, er
 		HashToken(code)))
 }
 
-// CompleteAuthRequest records which signed-in account completes a request.
-func (d *DB) CompleteAuthRequest(ctx context.Context, id string, userID int64, sid string, authTime time.Time, amr []string) error {
+// CompleteAuthRequest records which signed-in account completes a request, and
+// returns the secret that collects its code. Only a hash is stored. The caller
+// hands the secret to the browser that signed in and to nobody else: whoever
+// started the request knows its id, but not this. A request that is already
+// completed is ErrNotFound.
+func (d *DB) CompleteAuthRequest(ctx context.Context, id string, userID int64, sid string, authTime time.Time, amr []string) (string, error) {
 	if amr == nil {
 		amr = []string{}
 	}
-	tag, err := d.pool.Exec(ctx,
-		`UPDATE auth_requests SET user_id = $2, sid = $3, auth_time = $4, amr = $5, done = TRUE
-		  WHERE id = $1 AND expires_at > now() AND NOT done`,
-		id, userID, sid, authTime, amr)
+	secret, err := RandomToken(32)
 	if err != nil {
-		return err
+		return "", err
+	}
+	tag, err := d.pool.Exec(ctx,
+		`UPDATE auth_requests SET user_id = $2, sid = $3, auth_time = $4, amr = $5, done = TRUE,
+		        completion_hash = $6
+		  WHERE id = $1 AND expires_at > now() AND NOT done`,
+		id, userID, sid, authTime, amr, HashToken(secret))
+	if err != nil {
+		return "", err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
-	return nil
+	return secret, nil
 }
 
 // DeleteAuthRequest removes a request once its tokens are issued.

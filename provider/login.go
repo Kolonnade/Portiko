@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -33,6 +34,11 @@ func (l *Login) Start(w http.ResponseWriter, r *http.Request) {
 	ar, err := l.auth.db.AuthRequestByID(ctx, id)
 	if err != nil {
 		l.expired(w, r, id)
+		return
+	}
+	if ar.Done {
+		// Somebody already completed it, perhaps in another browser.
+		l.auth.pages.linkExpired(w)
 		return
 	}
 	c, err := l.auth.db.ClientByID(ctx, ar.ClientID)
@@ -141,10 +147,10 @@ func (l *Login) candidates(r *http.Request, ar *store.AuthRequest, signedIn []ac
 // complete records which account completes the request and resumes it inside
 // zitadel/oidc, which issues the code.
 func (l *Login) complete(w http.ResponseWriter, r *http.Request, ar *store.AuthRequest, a *account) {
-	if err := l.auth.db.CompleteAuthRequest(r.Context(), ar.ID, a.UserID, a.SID, a.AuthenticatedAt, a.AMR); err != nil {
+	completion, err := l.auth.db.CompleteAuthRequest(r.Context(), ar.ID, a.UserID, a.SID, a.AuthenticatedAt, a.AMR)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			l.auth.pages.message(w, http.StatusBadRequest, "This sign-in link has expired",
-				"Go back to the site you were signing in to and try again.")
+			l.auth.pages.linkExpired(w)
 			return
 		}
 		slog.ErrorContext(r.Context(), "completing authorization request", "err", err)
@@ -152,7 +158,52 @@ func (l *Login) complete(w http.ResponseWriter, r *http.Request, ar *store.AuthR
 		return
 	}
 	l.auth.emitFor(r, ar.ID, ar.ClientID, StageRedirected, OutcomeOK, "", "server")
-	http.Redirect(w, r, callbackURL(l.auth.cfg.Issuer, ar.ID), http.StatusFound)
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, callbackURL(l.auth.cfg.Issuer, ar.ID, completion), http.StatusFound)
+}
+
+const (
+	// callbackPath is where zitadel/oidc issues the code of a completed request.
+	callbackPath = "/oauth/authorize/callback"
+	// completionParam carries the completion secret there.
+	completionParam = "completion"
+)
+
+type completionKey struct{}
+
+func completionFrom(ctx context.Context) string {
+	s, _ := ctx.Value(completionKey{}).(string)
+	return s
+}
+
+// Resume stands in front of zitadel/oidc's callback, which issues a code to
+// whoever names a completed request. The id is known to whoever started the
+// request, who need not be the person who signed in, so the browser must also
+// present the secret it was given when it completed the request. Anything else
+// gets a page, and the request is left as it was.
+//
+// The secret goes on to storage.SaveAuthCode, which spends it. That refuses
+// too, so no route around this handler can issue a code.
+func (l *Login) Resume(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		// GET only: a form body could name another request than the query, and a
+		// HEAD would spend the secret without delivering the code.
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		q := r.URL.Query()
+		secret := q.Get(completionParam)
+		ar, err := l.auth.db.AuthRequestByID(r.Context(), q.Get("id"))
+		if err != nil || !ar.Done || !store.SecretMatches(secret, ar.CompletionHash) {
+			l.auth.pages.linkExpired(w)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), completionKey{}, secret)))
+	})
 }
 
 // fail sends a protocol error back to the client's registered redirect URI.
@@ -173,8 +224,7 @@ func (l *Login) expired(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	l.auth.emit(r, StagePageShown, OutcomeFail, "request_expired")
-	l.auth.pages.message(w, http.StatusBadRequest, "This sign-in link has expired",
-		"Go back to the site you were signing in to and try again.")
+	l.auth.pages.linkExpired(w)
 }
 
 func (l *Login) fail(w http.ResponseWriter, r *http.Request, ar *store.AuthRequest, err error) {

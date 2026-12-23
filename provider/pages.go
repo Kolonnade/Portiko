@@ -410,3 +410,10 @@ func (p *Pages) message(w http.ResponseWriter, status int, title, body string) {
 		"ServiceName": p.cfg.ServiceName, "Mode": "message", "Title": title, "Body": body,
 	})
 }
+
+// linkExpired answers for an authorization request this browser cannot go on
+// with: unknown, run out, or completed already.
+func (p *Pages) linkExpired(w http.ResponseWriter) {
+	p.message(w, http.StatusBadRequest, "This sign-in link has expired",
+		"Go back to the site you were signing in to and try again.")
+}

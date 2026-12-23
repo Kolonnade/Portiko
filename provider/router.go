@@ -65,6 +65,7 @@ func Router(d Deps) http.Handler {
 	// that ordinary traffic never meets it.
 	mux.HandleFunc("POST /oauth/token", limited("oauth.token", nil, d.OpenID.ServeHTTP))
 	mux.Handle("/oauth/end_session", withBrowserToken(d.OpenID))
+	mux.Handle(callbackPath, d.Login.Resume(d.OpenID))
 	mux.Handle("/oauth/", d.OpenID)
 	mux.Handle("GET /.well-known/openid-configuration", servedOnly(d.OpenID))
 	mux.Handle("GET /.well-known/jwks.json", d.OpenID)

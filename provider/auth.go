@@ -220,6 +220,8 @@ func (h *Auth) establishSession(w http.ResponseWriter, r *http.Request, user *st
 	if id := r.URL.Query().Get("authRequestID"); id != "" {
 		next = h.continueAuthRequest(r, id, user, sess)
 	}
+	// redirect may carry the secret that collects the site's code.
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{
 		"status":   "signed_in",
 		"subject":  user.Subject,
@@ -247,12 +249,13 @@ func (h *Auth) continueAuthRequest(r *http.Request, id string, user *store.User,
 		h.emitFor(r, id, ar.ClientID, StageRedirected, OutcomeFail, "account_mismatch", "server")
 		return retry
 	}
-	if err := h.db.CompleteAuthRequest(r.Context(), ar.ID, user.ID, sess.SID, sess.AuthenticatedAt, sess.AMR); err != nil {
+	completion, err := h.db.CompleteAuthRequest(r.Context(), ar.ID, user.ID, sess.SID, sess.AuthenticatedAt, sess.AMR)
+	if err != nil {
 		h.emitFor(r, id, ar.ClientID, StageRedirected, OutcomeFail, "complete_failed", "server")
 		return retry
 	}
 	h.emitFor(r, id, ar.ClientID, StageRedirected, OutcomeOK, "", "server")
-	return callbackURL(h.cfg.Issuer, id)
+	return callbackURL(h.cfg.Issuer, id, completion)
 }
 
 // keepAlive starts the time of the authorization request a sign-in page or
