@@ -111,6 +111,15 @@ func (d *DB) RefreshTokenByToken(ctx context.Context, token string) (*RefreshTok
 
 // RotateRefreshToken marks a presented token as rotated and issues its
 // successor in the same family.
+//
+// It refuses once the family has no live member left — which is what a sign-out
+// (EndAllSessions, RevokeRefreshFamily, RevokeRefreshForClient) leaves behind,
+// since those set revoked_at on every member without setting rotated_at. A
+// refresh that was validated a moment before such a revocation would otherwise
+// mint a fresh, live token and quietly undo the sign-out. The presented row is
+// locked first, so this serializes against a concurrent family revocation of
+// that row. The concurrent-rotation grace is unaffected: there a sibling the
+// first request minted is still live, so the family has a live member.
 func (d *DB) RotateRefreshToken(ctx context.Context, presented string, next RefreshToken) (string, error) {
 	token, err := RandomToken(32)
 	if err != nil {
@@ -122,12 +131,27 @@ func (d *DB) RotateRefreshToken(ctx context.Context, presented string, next Refr
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var familyID string
 	if err := tx.QueryRow(ctx,
+		`SELECT family_id FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`,
+		HashToken(presented)).Scan(&familyID); err != nil {
+		return "", norm(err)
+	}
+	var live bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM refresh_tokens
+		                 WHERE family_id = $1 AND revoked_at IS NULL)`, familyID).Scan(&live); err != nil {
+		return "", err
+	}
+	if !live {
+		return "", ErrRefreshReused
+	}
+	next.FamilyID = familyID
+	if _, err := tx.Exec(ctx,
 		`UPDATE refresh_tokens
 		    SET revoked_at = COALESCE(revoked_at, now()), rotated_at = COALESCE(rotated_at, now())
-		  WHERE token_hash = $1
-		 RETURNING family_id`, HashToken(presented)).Scan(&next.FamilyID); err != nil {
-		return "", norm(err)
+		  WHERE token_hash = $1`, HashToken(presented)); err != nil {
+		return "", err
 	}
 	if err := d.insertRefresh(ctx, tx, token, next); err != nil {
 		return "", err

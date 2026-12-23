@@ -183,6 +183,12 @@ func (s *storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.T
 			ClientID: r.ClientID, UserID: r.UserID, Scopes: r.GetScopes(),
 			SID: r.SID, AuthTime: r.AuthTime, AMR: r.AMR,
 		})
+		if errors.Is(err, store.ErrRefreshReused) {
+			// The family was revoked (a sign-out) between validating this token
+			// and rotating it. Tell the client to re-authenticate, not that the
+			// server failed.
+			return "", "", time.Time{}, oidc.ErrInvalidGrant().WithDescription("refresh token is invalid or revoked").WithParent(err)
+		}
 		return id, token, exp, err
 	default:
 		return "", "", time.Time{}, fmt.Errorf("provider: unsupported token request %T", request)
