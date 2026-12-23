@@ -286,6 +286,10 @@ func (h *Auth) keepAlive(next http.Handler) http.Handler {
 // each site that held one is told. A form post (the home page's buttons) is
 // redirected; a script gets JSON.
 func (h *Auth) Logout(w http.ResponseWriter, r *http.Request) {
+	if !crossSiteSafe(r, h.cfg.Issuer) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
 	token := browserToken(r)
 	raw := accountParam(r)
 	if token != "" {
@@ -327,6 +331,10 @@ func (h *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 // LogoutAll: POST /accounts/v1/logout/all {"account": n} — that account, in
 // every browser, with every refresh token it holds.
 func (h *Auth) LogoutAll(w http.ResponseWriter, r *http.Request) {
+	if !crossSiteSafe(r, h.cfg.Issuer) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
 	a, ok := selectAccount(h.accounts(r), accountParam(r))
 	if !ok {
 		generic(w)
@@ -347,6 +355,10 @@ func (h *Auth) LogoutAll(w http.ResponseWriter, r *http.Request) {
 
 // SetDefault: POST /accounts/v1/default {"account": n}
 func (h *Auth) SetDefault(w http.ResponseWriter, r *http.Request) {
+	if !crossSiteSafe(r, h.cfg.Issuer) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
 	n, err := strconv.Atoi(accountParam(r))
 	if err != nil || h.db.SetDefaultSession(r.Context(), browserToken(r), n) != nil {
 		generic(w)

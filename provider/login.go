@@ -251,6 +251,35 @@ func (l *Login) fail(w http.ResponseWriter, r *http.Request, ar *store.AuthReque
 	op.AuthRequestError(w, r, errAuthRequest{ar}, err, l.auth.op)
 }
 
+// crossSiteSafe reports whether a state-changing request is safe to act on: it
+// came from this provider's own pages, or from a non-browser caller that sends
+// no browser-fetch metadata at all. It guards the endpoints that accept a form
+// post (sign-out, switch default), which — unlike the JSON-only endpoints — a
+// cross-site page can submit without a CORS preflight.
+//
+// A browser states the request's provenance in Sec-Fetch-Site; when it is
+// absent (an older browser, or a native client) the Origin header decides, and
+// a request with neither header is a non-browser caller and is allowed. A
+// cross-site or same-site (sibling subdomain) browser request is refused.
+func crossSiteSafe(r *http.Request, issuer string) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return true
+	case "cross-site", "same-site":
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		iss, err := url.Parse(issuer)
+		if err != nil {
+			return false
+		}
+		return origin == iss.Scheme+"://"+iss.Host
+	}
+	// No Sec-Fetch-Site and no Origin: a native or server-side caller, not a
+	// browser that could be driven cross-site.
+	return true
+}
+
 // errThirdParty is the refusal a non-first-party client's request gets: there is
 // no consent screen yet, so only this deployment's own sites may be signed in to.
 func errThirdParty() *oidc.Error {
