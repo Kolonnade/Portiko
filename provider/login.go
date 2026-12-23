@@ -128,12 +128,19 @@ func (l *Login) candidates(r *http.Request, ar *store.AuthRequest, signedIn []ac
 			hintUser = u.ID
 		}
 	}
+	// A login_hint that resolves to no account matches nothing, rather than
+	// being ignored as if it were absent. Ignoring it would silently complete
+	// with some other account and so tell the caller the address has no account
+	// here — an enumeration oracle.
+	if ar.LoginHint != "" && hintUser == 0 {
+		return nil
+	}
 	out := make([]account, 0, len(signedIn))
 	for _, a := range signedIn {
 		if ar.HintSubject != "" && a.User.Subject != ar.HintSubject {
 			continue
 		}
-		if ar.LoginHint != "" && hintUser != 0 && a.UserID != hintUser {
+		if ar.LoginHint != "" && a.UserID != hintUser {
 			continue
 		}
 		if ar.MaxAge != nil && time.Since(a.AuthenticatedAt) > time.Duration(*ar.MaxAge)*time.Second {

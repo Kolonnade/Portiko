@@ -14,40 +14,17 @@ import (
 
 // StartLogin issues an assertion challenge.
 //
-// Two paths produce structurally identical responses:
-//
-//   - a known email narrows allowCredentials, so the platform prompt is scoped
-//   - an unknown or absent email falls back to a discoverable ceremony
-//
-// Making the two look the same is what stops this endpoint being an
-// enumeration oracle. A caller cannot tell whether the address exists.
+// The ceremony is always discoverable: allowCredentials is empty whether or not
+// the address exists or has passkeys, so the response is identical in every
+// case and the endpoint is not an enumeration oracle — a caller cannot tell
+// whether an address has an account, and no account's credential ids are
+// disclosed. Every passkey here is a resident key, so a discoverable ceremony
+// offers the right ones. The email, when given, is used only to charge the
+// per-address rate limit (see provider.emailFromQuery); FinishLogin resolves
+// the account from the assertion's credential id, not from it.
 func (s *Service) StartLogin(ctx context.Context, email string) (*protocol.CredentialAssertion, error) {
-	var (
-		options     *protocol.CredentialAssertion
-		sessionData *webauthn.SessionData
-		err         error
-		userID      *int64
-	)
-
-	if email = store.NormalizeEmail(email); email != "" {
-		if u, uerr := s.db.ByIdentifier(ctx, "email", email); uerr == nil {
-			if creds, cerr := s.db.ByUser(ctx, u.ID); cerr == nil && len(creds) > 0 {
-				wc := make([]webauthn.Credential, 0, len(creds))
-				for _, c := range creds {
-					wc = append(wc, c.ToWebAuthn())
-				}
-				id := u.ID
-				userID = &id
-				options, sessionData, err = s.wa.BeginLogin(&passkey.User{
-					ID: u.ID, Handle: creds[0].UserHandle, Name: email, Display: email,
-					Credentials: wc,
-				})
-			}
-		}
-	}
-	if options == nil {
-		options, sessionData, err = s.wa.BeginDiscoverableLogin()
-	}
+	_ = email
+	options, sessionData, err := s.wa.BeginDiscoverableLogin()
 	if err != nil {
 		logStep(ctx, "login: beginning assertion", err)
 		return nil, ErrAuthFailed
@@ -60,7 +37,7 @@ func (s *Service) StartLogin(ctx context.Context, email string) (*protocol.Crede
 	if err := s.db.Create(ctx, store.Challenge{
 		Challenge:   []byte(sessionData.Challenge),
 		Purpose:     "authentication",
-		UserID:      userID,
+		UserID:      nil,
 		SessionData: blob,
 		ExpiresAt:   time.Now().Add(ChallengeTTL),
 	}); err != nil {
