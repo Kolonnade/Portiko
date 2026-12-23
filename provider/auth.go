@@ -249,6 +249,13 @@ func (h *Auth) continueAuthRequest(r *http.Request, id string, user *store.User,
 		h.emitFor(r, id, ar.ClientID, StageRedirected, OutcomeFail, "account_mismatch", "server")
 		return retry
 	}
+	// Only a first-party request may be completed. Sending a non-first-party one
+	// back through /login lets Login.Start refuse it to the site with
+	// access_denied, the same answer that entry point gives.
+	if !h.completableBy(r.Context(), ar.ClientID) {
+		h.emitFor(r, id, ar.ClientID, StageRedirected, OutcomeFail, "third_party", "server")
+		return retry
+	}
 	completion, err := h.db.CompleteAuthRequest(r.Context(), ar.ID, user.ID, sess.SID, sess.AuthenticatedAt, sess.AMR)
 	if err != nil {
 		h.emitFor(r, id, ar.ClientID, StageRedirected, OutcomeFail, "complete_failed", "server")

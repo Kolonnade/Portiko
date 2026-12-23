@@ -47,9 +47,12 @@ func (l *Login) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// There is no consent screen yet, so only this deployment's own sites may be
-	// signed in to. A third party must not be able to borrow the sign-in.
+	// signed in to. A third party must not be able to borrow the sign-in. This is
+	// also enforced at the moment of completion (see completableBy), so a path
+	// that reaches completion another way — the chooser, or a passkey ceremony
+	// started from /signin — is gated too, not only this entry point.
 	if !c.FirstParty() {
-		l.fail(w, r, ar, oidc.ErrAccessDenied().WithDescription("consent is not yet supported, so only first-party sites may sign in"))
+		l.fail(w, r, ar, errThirdParty())
 		return
 	}
 
@@ -154,6 +157,10 @@ func (l *Login) candidates(r *http.Request, ar *store.AuthRequest, signedIn []ac
 // complete records which account completes the request and resumes it inside
 // zitadel/oidc, which issues the code.
 func (l *Login) complete(w http.ResponseWriter, r *http.Request, ar *store.AuthRequest, a *account) {
+	if !l.auth.completableBy(r.Context(), ar.ClientID) {
+		l.fail(w, r, ar, errThirdParty())
+		return
+	}
 	completion, err := l.auth.db.CompleteAuthRequest(r.Context(), ar.ID, a.UserID, a.SID, a.AuthenticatedAt, a.AMR)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -242,6 +249,21 @@ func (l *Login) fail(w http.ResponseWriter, r *http.Request, ar *store.AuthReque
 	}
 	l.auth.emitFor(r, ar.ID, ar.ClientID, StageRedirected, OutcomeFail, reason, "server")
 	op.AuthRequestError(w, r, errAuthRequest{ar}, err, l.auth.op)
+}
+
+// errThirdParty is the refusal a non-first-party client's request gets: there is
+// no consent screen yet, so only this deployment's own sites may be signed in to.
+func errThirdParty() *oidc.Error {
+	return oidc.ErrAccessDenied().WithDescription("consent is not yet supported, so only first-party sites may sign in")
+}
+
+// completableBy reports whether a request for clientID may be completed: the
+// client must exist and be first-party. Every path that completes a request
+// checks this, so a request cannot be finished for a third party however the
+// person was routed to the ceremony.
+func (a *Auth) completableBy(ctx context.Context, clientID string) bool {
+	c, err := a.db.ClientByID(ctx, clientID)
+	return err == nil && c.FirstParty()
 }
 
 // sameOrigin reports whether a state-changing request came from this provider's
