@@ -58,10 +58,24 @@ type KeySet struct {
 	keys        map[string]*jose.JSONWebKey
 	fetchedAt   time.Time
 	lastAttempt time.Time
+	fetching    *fetchState // non-nil while a refresh is in progress
 
-	ttl         time.Duration
-	minInterval time.Duration
+	ttl           time.Duration
+	minInterval   time.Duration
+	retryInterval time.Duration
 }
+
+// fetchState is one in-progress refresh, shared by every caller waiting on it.
+// done is closed when the refresh finishes; err is its outcome, read only after
+// done is closed.
+type fetchState struct {
+	done chan struct{}
+	err  error
+}
+
+// fetchTimeout bounds a single detached refresh, independent of any one
+// caller's context and of the HTTP client's own timeout (which may be unset).
+const fetchTimeout = 30 * time.Second
 
 // NewKeySet builds a cache for the key set at url.
 func NewKeySet(url string, client *http.Client) *KeySet {
@@ -69,42 +83,93 @@ func NewKeySet(url string, client *http.Client) *KeySet {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	return &KeySet{url: url, client: client, keys: map[string]*jose.JSONWebKey{},
-		ttl: 15 * time.Minute, minInterval: time.Minute}
+		ttl: 15 * time.Minute, minInterval: time.Minute, retryInterval: 5 * time.Second}
 }
 
 // SetMinInterval changes the refetch limit. Tests only.
 func (k *KeySet) SetMinInterval(d time.Duration) {
 	k.mu.Lock()
 	k.minInterval = d
+	if k.retryInterval > d {
+		k.retryInterval = d
+	}
 	k.mu.Unlock()
 }
 
 // Key returns the public key for kid.
+//
+// At most one refresh runs at a time: a caller that needs a key while a refresh
+// is in progress waits for that one rather than starting another, and still at
+// most one refresh starts per minInterval whatever key ids arrive, so a stream
+// of unknown ids cannot amplify into a stream of fetches. The refresh is
+// detached from the caller that starts it, so that caller going away does not
+// abandon the others; each waiter still honours its own context while waiting.
 func (k *KeySet) Key(ctx context.Context, kid string) (*jose.JSONWebKey, error) {
 	k.mu.Lock()
 	key, ok := k.keys[kid]
 	fresh := time.Since(k.fetchedAt) < k.ttl
-	fetch := (!ok || !fresh) && time.Since(k.lastAttempt) >= k.minInterval
-	if fetch {
-		// Claimed under the lock, so concurrent callers cannot all decide to fetch.
+	if ok && fresh {
+		k.mu.Unlock()
+		return key, nil
+	}
+	f := k.fetching
+	if f == nil && time.Since(k.lastAttempt) >= k.minInterval {
+		// Start one shared, detached refresh. Claimed under the lock, so
+		// concurrent callers join this fetch rather than each starting one.
 		k.lastAttempt = time.Now()
+		f = &fetchState{done: make(chan struct{})}
+		k.fetching = f
+		go k.runFetch(context.WithoutCancel(ctx), f)
 	}
 	k.mu.Unlock()
 
-	if ok && fresh {
-		return key, nil
-	}
-	if fetch {
-		if err := k.refresh(ctx); err != nil && !ok {
-			return nil, err
+	if f != nil {
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			if ok {
+				return key, nil // a stale key still verifies; better than failing
+			}
+			return nil, ctx.Err()
 		}
 	}
+
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	if key, ok := k.keys[kid]; ok {
+	key, found := k.keys[kid]
+	k.mu.Unlock()
+	if found {
 		return key, nil
 	}
+	if f != nil && f.err != nil && !ok {
+		return nil, f.err
+	}
 	return nil, fmt.Errorf("%w: no key for kid %q", ErrUnknownKey, kid)
+}
+
+// runFetch performs one refresh on behalf of every caller waiting on f, then
+// wakes them. A failed refresh may be retried sooner than minInterval (but no
+// sooner than retryInterval), so a provider that was briefly unreachable does
+// not lock out sign-ins for a full minute; a successful one holds the full
+// minInterval, which is what blunts unknown-kid amplification.
+func (k *KeySet) runFetch(ctx context.Context, f *fetchState) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			f.err = fmt.Errorf("%w: refresh panicked: %v", ErrKeySet, r)
+		}
+		k.mu.Lock()
+		if f.err != nil {
+			// Allow a retry after retryInterval rather than the full minInterval.
+			if back := k.minInterval - k.retryInterval; back > 0 {
+				k.lastAttempt = time.Now().Add(-back)
+			}
+		}
+		k.fetching = nil
+		k.mu.Unlock()
+		close(f.done)
+	}()
+	f.err = k.refresh(ctx)
 }
 
 func (k *KeySet) refresh(ctx context.Context) error {
