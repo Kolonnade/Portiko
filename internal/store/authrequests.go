@@ -186,7 +186,8 @@ func (d *DB) CompleteAuthRequest(ctx context.Context, id string, userID int64, s
 	tag, err := d.pool.Exec(ctx,
 		`UPDATE auth_requests SET user_id = $2, sid = $3, auth_time = $4, amr = $5, done = TRUE,
 		        completion_hash = $6
-		  WHERE id = $1 AND expires_at > now() AND NOT done`,
+		  WHERE id = $1 AND expires_at > now() AND NOT done
+		    AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND active)`,
 		id, userID, sid, authTime, amr, HashToken(secret))
 	if err != nil {
 		return "", err
