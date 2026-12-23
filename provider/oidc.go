@@ -574,9 +574,8 @@ func (c *client) IDTokenUserinfoClaimsAssertion() bool { return false }
 func (c *client) ClockSkew() time.Duration             { return 0 }
 
 // callbackURL is where a completed authorization request resumes inside
-// zitadel/oidc, which issues the code.
-// zitadel/oidc. completion is the secret that lets this browser, and no other,
-// collect the code (Login.Resume).
+// zitadel/oidc, which issues the code. completion is the secret that lets this
+// browser, and no other, collect the code (Login.Resume).
 func callbackURL(issuer, id, completion string) string {
 	return issuer + callbackPath + "?id=" + url.QueryEscape(id) + "&" + completionParam + "=" + url.QueryEscape(completion)
 }

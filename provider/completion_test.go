@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Kolonnade/Portiko/internal/store"
 )
 
 // hopper follows no redirects, so each provider hop can be inspected.
@@ -121,5 +119,3 @@ func mustQuery(t *testing.T, raw, key string) string {
 	}
 	return u.Query().Get(key)
 }
-
-var _ = store.ErrNotFound

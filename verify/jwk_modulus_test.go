@@ -14,11 +14,11 @@ import (
 	"github.com/Kolonnade/Portiko/verify"
 )
 
-// A token may embed a public key in its "jwk" header. go-jose parses that key
-// while it parses the token, before any signature or key-id check, so an
-// absurdly large RSA modulus there is work an unauthenticated caller can make
-// the server do (GO-2026-6810). The parser must reject it up front, which shows
-// here as a malformed-token error rather than the later unknown-key one.
+// A token may embed a key in its "jwk" header. go-jose parses that key while it
+// parses the token, before any signature or key-id check, so unbounded key
+// material there is work an unauthenticated caller can make the server do. The
+// parser must reject an oversized key up front, which shows here as a
+// malformed-token error rather than the later unknown-key one.
 func TestTokenRejectsOversizedEmbeddedModulus(t *testing.T) {
 	// 8192-bit public key, over go-jose's 4096-bit parse limit.
 	priv, err := rsa.GenerateKey(rand.Reader, 8192)
