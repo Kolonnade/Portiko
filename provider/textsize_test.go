@@ -93,21 +93,36 @@ if (document.documentElement.scrollWidth > w) bad.push('page is ' + document.doc
 document.querySelectorAll('body *').forEach(e => {
   const r = e.getBoundingClientRect();
   if (!r.width || e.matches('script, style, .tile *')) return;
+  if (e.matches('dialog') && (r.top < 0 || r.bottom > innerHeight)) bad.push('the dialog is taller than the screen');
   if (r.right > w + 1 || r.left < -1) bad.push(e.tagName + ' ' + Math.round(r.left) + '-' + Math.round(r.right));
   if (e.matches('a > span, button > span') && e.textContent.trim().length > 3 && r.width < 2 * parseFloat(getComputedStyle(e).fontSize)) bad.push('squeezed: ' + e.textContent.trim().slice(0, 30));
   if (e.matches('button, a, p, h1, h2, li, .title') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline') bad.push(e.tagName + ' text is cut: ' + e.textContent.trim().slice(0, 30));
 });
+if (typeof askPassword === 'function' && !document.querySelector('dialog[open]')) bad.push('no dialog');
 parent.postMessage(bad.join('; ') || 'fits', '*');
 </script>`
-	pages := textSizePages(t)
+	rendered := textSizePages(t)
+	pages := map[string]string{}
+	for name, page := range rendered {
+		pages[name] = script.ReplaceAllString(page, "")
+	}
+	// reauth.html's script makes the dialog that confirms a change.
+	for _, block := range script.FindAllString(rendered["passkeys"], -1) {
+		if strings.Contains(block, "function askPassword") {
+			pages["confirm"] = pages["passkeys"] + block + "<script>askPassword();</script>"
+		}
+	}
+	if pages["confirm"] == "" {
+		t.Fatal("the passkeys page has no dialog to confirm a change")
+	}
 	for _, size := range []struct {
 		name        string
 		width, font string
 	}{{"iphone-largest", "390", "53"}, {"small-iphone-largest", "320", "53"}, {"zoom-300", "427", "16"}, {"default", "390", "17"}} {
 		for name, page := range pages {
 			t.Run(size.name+"/"+name, func(t *testing.T) {
-				page = script.ReplaceAllString(page, "") + `<style>html { font-size: ` + size.font + `px; }</style>` + probe
-				outer := `<!doctype html><body style="margin:0"><p id="r">none</p><iframe style="border:0;width:` + size.width + `px;height:3000px" srcdoc="` +
+				page += `<style>html { font-size: ` + size.font + `px; }</style>` + probe
+				outer := `<!doctype html><body style="margin:0"><p id="r">none</p><iframe style="border:0;width:` + size.width + `px;height:` + map[bool]string{true: "844", false: "3000"}[name == "confirm"] + `px" srcdoc="` +
 					template.HTMLEscapeString(page) + `"></iframe><script>onmessage = e => { document.getElementById('r').textContent = 'RESULT ' + e.data + ' END'; };</script>`
 				file := filepath.Join(dir, size.name+"-"+name+".html")
 				if err := os.WriteFile(file, []byte(outer), 0o600); err != nil {
