@@ -4,8 +4,7 @@
 <title>Emails — {{.ServiceName}}</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 16px/1.6 system-ui, sans-serif; max-width: 34rem; margin: 4rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; }
+  {{template "text-size"}}  body { max-width: 34rem; }
   h2 { font-size: 1.1rem; margin-top: 2rem; }
   ul { list-style: none; padding: 0; }
   li { border: 1px solid currentColor; border-radius: .4rem; padding: .7rem; margin: .75rem 0; }
@@ -13,7 +12,7 @@
   .muted { opacity: .7; font-size: .9rem; }
   .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
   input, button { font: inherit; padding: .4rem .6rem; border-radius: .4rem; border: 1px solid currentColor; }
-  input { flex: 1; min-width: 8rem; background: none; color: inherit; }
+  input { flex: 1; min-width: min(8rem, 100%); background: none; color: inherit; }
   button { cursor: pointer; background: none; color: inherit; }
   .msg { min-height: 1.5rem; }
   [hidden] { display: none !important; }

@@ -4,8 +4,8 @@
 <title>{{.ServiceName}}</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 16px/1.6 system-ui, sans-serif; max-width: 28rem; margin: 4rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; margin: .25rem 0; }
+  {{template "text-size"}}  body { max-width: 28rem; }
+  h1 { margin: .25rem 0; }
   h2 { font-size: 1.05rem; margin-top: 2rem; }
   button { font: inherit; padding: .6rem .7rem; border-radius: .4rem;
            border: 1px solid currentColor; cursor: pointer; background: none; color: inherit; }
@@ -14,7 +14,7 @@
   .avatar { font-size: 4.5rem; line-height: 1.1; }
   .list { list-style: none; padding: 0; }
   .list li { margin: .5rem 0; }
-  .list a { display: flex; gap: .6rem; align-items: center; padding: .6rem .7rem; border: 1px solid currentColor;
+  .list a { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; padding: .6rem .7rem; border: 1px solid currentColor;
             border-radius: .4rem; text-decoration: none; color: inherit; }
   .list a:hover { text-decoration: underline; }
   .list a[aria-current] { border-width: 2px; font-weight: 600; }

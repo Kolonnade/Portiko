@@ -4,8 +4,7 @@
 <title>{{if .Adding}}Add an account{{else}}Sign in{{end}} — {{.ServiceName}}</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 16px/1.6 system-ui, sans-serif; max-width: 24rem; margin: 4rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; }
+  {{template "text-size"}}  body { max-width: 24rem; }
   input, button { font: inherit; width: 100%; padding: .6rem .7rem; margin-top: .5rem;
                   border-radius: .4rem; border: 1px solid currentColor; box-sizing: border-box; }
   button { cursor: pointer; }

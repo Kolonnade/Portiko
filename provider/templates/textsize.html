@@ -1,0 +1,9 @@
+{{define "text-size"}}
+  /* Text follows the reader's own size: a browser's font size, or Text Size on
+     an iPhone or iPad, which only Apple's text styles know. Sizes are in rem
+     for that; space around the page is in px, so it doesn't grow into it. */
+  @supports (-webkit-touch-callout: none) { html { font: -apple-system-body; } }
+  body { font: 1rem/1.6 system-ui, sans-serif; margin: 64px auto; padding: 0 16px; overflow-wrap: anywhere; }
+  h1 { font-size: min(1.4rem, max(1rem, 12vw)); line-height: 1.3; }
+  input, button { max-width: 100%; box-sizing: border-box; }
+{{end}}

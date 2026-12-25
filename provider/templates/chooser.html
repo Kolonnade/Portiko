@@ -4,12 +4,12 @@
 <title>{{if eq .Mode "choose"}}Choose an account{{else if eq .Mode "stale"}}Account not signed in{{else}}{{.Title}}{{end}} — {{.ServiceName}}</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 16px/1.6 system-ui, sans-serif; max-width: 24rem; margin: 4rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; margin-bottom: .25rem; }
+  {{template "text-size"}}  body { max-width: 24rem; }
+  h1 { margin-bottom: .25rem; }
   .muted { opacity: .7; font-size: .9rem; }
   .list { list-style: none; padding: 0; margin: 1.5rem 0; }
   .list li { margin: .5rem 0; }
-  .acct { display: flex; gap: .6rem; align-items: center; width: 100%; font: inherit; text-align: left;
+  .acct { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; width: 100%; font: inherit; text-align: left;
           padding: .7rem; border-radius: .4rem; border: 1px solid currentColor; background: none;
           color: inherit; cursor: pointer; text-decoration: none; box-sizing: border-box; }
   .emoji { font-size: 1.6rem; }
