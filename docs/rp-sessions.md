@@ -7,7 +7,8 @@ and the provider's `sid`. The browser holds only an opaque id in the
 
 `session.NewMemoryStore()` keeps those sessions in the process. Every deploy or
 restart signs everyone out, and two replicas do not share sessions. Use it for
-tests and local development only.
+tests and local development only. It drops expired sessions, but every sign-in
+adds one that lasts 30 days, so on a public site its memory use has no limit.
 
 `rp/session/pgstore` keeps them in PostgreSQL.
 

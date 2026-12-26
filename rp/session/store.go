@@ -91,10 +91,17 @@ type ProfileStore interface {
 // MemoryStore is an in-process Store. It pins the app to one replica, so it is
 // development-only — the same constraint that made the accounts service move its
 // WebAuthn challenges into Postgres.
+//
+// Expired sessions are dropped as new ones are stored. Live ones stay, and
+// every sign-in adds one that lasts 30 days, so a public site needs pgstore.
 type MemoryStore struct {
-	mu sync.RWMutex
-	m  map[string]*Session
+	mu    sync.RWMutex
+	m     map[string]*Session
+	sweep time.Time // when to next drop expired sessions
 }
+
+// sweepEvery bounds how often Put looks through the whole map.
+const sweepEvery = time.Minute
 
 // NewMemoryStore returns an empty in-process store.
 func NewMemoryStore() *MemoryStore { return &MemoryStore{m: map[string]*Session{}} }
@@ -115,6 +122,14 @@ func (s *MemoryStore) Get(_ context.Context, id string) (*Session, error) {
 func (s *MemoryStore) Put(_ context.Context, sess *Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if now := time.Now(); !now.Before(s.sweep) {
+		for id, old := range s.m {
+			if old.Expired() {
+				delete(s.m, id)
+			}
+		}
+		s.sweep = now.Add(sweepEvery)
+	}
 	cp := *sess
 	s.m[sess.ID] = &cp
 	return nil
