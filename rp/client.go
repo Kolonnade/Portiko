@@ -290,13 +290,14 @@ func (c *Client) CallbackHandler() http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), nonceKey{}, flow.Nonce)
+		asked := time.Now()
 		zrp.CodeExchangeHandler(func(w http.ResponseWriter, r *http.Request, tokens *oidc.Tokens[*oidc.IDTokenClaims], _ string, _ zrp.RelyingParty) {
-			c.finishSignIn(w, r, tokens, flow.ReturnTo)
+			c.finishSignIn(w, r, tokens, flow.ReturnTo, asked)
 		}, c.rp).ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func (c *Client) finishSignIn(w http.ResponseWriter, r *http.Request, tokens *oidc.Tokens[*oidc.IDTokenClaims], returnTo string) {
+func (c *Client) finishSignIn(w http.ResponseWriter, r *http.Request, tokens *oidc.Tokens[*oidc.IDTokenClaims], returnTo string, asked time.Time) {
 	ctx := r.Context()
 	if tokens.IDTokenClaims == nil {
 		http.Error(w, "sign-in failed", http.StatusUnauthorized)
@@ -336,7 +337,7 @@ func (c *Client) finishSignIn(w http.ResponseWriter, r *http.Request, tokens *oi
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if c.ended.covers(claims) {
+	if c.ended.covers(claims, asked) {
 		_ = c.cfg.Sessions.Delete(ctx, id)
 		http.Error(w, "sign-in failed: this account was signed out in the meantime", http.StatusUnauthorized)
 		return

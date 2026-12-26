@@ -77,11 +77,14 @@ func (e *endedSessions) add(claims *verify.Claims) {
 	e.list = append(e.list, endedSession{claims.Subject, claims.SessionID, issuedAt(claims), now})
 }
 
-// covers reports whether a logout ended the session these claims came from. A
-// logout for one session matches on its sid, which is never used again. One for
-// all of the subject's sessions covers only tokens issued up to then, so
-// signing in again right away works.
-func (e *endedSessions) covers(claims *verify.Claims) bool {
+// covers reports whether a logout ended the session these claims came from.
+// asked is when this site set out to get them.
+//
+// A logout for one session matches on its sid, which is never used again. One
+// for all of the subject's sessions covers only tokens issued up to then, for a
+// sign-in that was under way when it arrived. Token times are whole seconds, so
+// they alone would refuse someone who signs in again within the same second.
+func (e *endedSessions) covers(claims *verify.Claims, asked time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return slices.ContainsFunc(e.list, func(x endedSession) bool {
@@ -91,7 +94,7 @@ func (e *endedSessions) covers(claims *verify.Claims) bool {
 		if x.sid != "" && claims.SessionID != "" {
 			return x.sid == claims.SessionID
 		}
-		return issuedAt(claims) <= x.issued
+		return asked.Before(x.seen) && issuedAt(claims) <= x.issued
 	})
 }
 

@@ -1175,6 +1175,36 @@ func TestSignOutDuringSignInEndsTheSession(t *testing.T) {
 	}
 }
 
+// Signing in again works at once after signing out everywhere, also within the
+// same second, which is as finely as tokens tell time.
+func TestSignInRightAfterSignOutEverywhere(t *testing.T) {
+	h := newHarness(t)
+	h.register("again@example.com")
+	s := h.newSite("notes")
+	if err := h.db.SetBackchannelLogoutURI(context.Background(), s.clientID, s.url+"/auth/backchannel-logout"); err != nil {
+		t.Fatal(err)
+	}
+	sameSecond := 0
+	for range 5 {
+		resp, _ := h.client.Get(s.url + "/")
+		resp.Body.Close()
+		before := time.Now().Unix()
+		h.post("/accounts/v1/logout/all", map[string]any{"account": 0}).Body.Close()
+		h.loginOK("again@example.com")
+		resp, _ = h.client.Get(s.url + "/")
+		body := bodyString(t, resp)
+		if time.Now().Unix() == before {
+			sameSecond++
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("signing in again: %d %q", resp.StatusCode, body)
+		}
+	}
+	if sameSecond == 0 {
+		t.Skip("too slow to sign in again within a second")
+	}
+}
+
 func TestProfileChangeReachesSitesThroughPushedEvent(t *testing.T) {
 	h := newHarness(t)
 	h.register("push@example.com")

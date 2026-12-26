@@ -13,24 +13,28 @@ func TestEndedSessionsCovers(t *testing.T) {
 		return &verify.Claims{Subject: subject, SessionID: sid, Raw: map[string]any{protocol.ClaimIssuedAt: float64(iat)}}
 	}
 	var one, all endedSessions
+	before := time.Now().Add(-time.Second) // under way when the logout arrived
+	after := time.Now().Add(time.Second)
 	one.add(claims("ann", "s1", 100))
 	all.add(claims("ann", "", 100))
 	for _, tc := range []struct {
 		name  string
 		e     *endedSessions
 		token *verify.Claims
+		asked time.Time
 		want  bool
 	}{
-		{"that session", &one, claims("ann", "s1", 99), true},
-		{"that session, whatever the time", &one, claims("ann", "s1", 101), true},
-		{"another browser", &one, claims("ann", "s2", 99), false},
-		{"another person", &one, claims("bob", "s1", 99), false},
-		{"no sid, before", &one, claims("ann", "", 99), true},
-		{"everywhere, before", &all, claims("ann", "s1", 100), true},
-		{"everywhere, signed in again", &all, claims("ann", "s3", 101), false},
-		{"everywhere, another person", &all, claims("bob", "s1", 99), false},
+		{"that session", &one, claims("ann", "s1", 99), before, true},
+		{"that session, whatever the time", &one, claims("ann", "s1", 101), after, true},
+		{"another browser", &one, claims("ann", "s2", 99), before, false},
+		{"another person", &one, claims("bob", "s1", 99), before, false},
+		{"no sid, before", &one, claims("ann", "", 99), before, true},
+		{"everywhere, before", &all, claims("ann", "s1", 100), before, true},
+		{"everywhere, signed in again", &all, claims("ann", "s3", 101), before, false},
+		{"everywhere, signed in again in the same second", &all, claims("ann", "s3", 100), after, false},
+		{"everywhere, another person", &all, claims("bob", "s1", 99), before, false},
 	} {
-		if got := tc.e.covers(tc.token); got != tc.want {
+		if got := tc.e.covers(tc.token, tc.asked); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
