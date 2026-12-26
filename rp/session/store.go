@@ -55,6 +55,18 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 }
 
+// UpdateStore is a Store that can write a session back only if it still exists.
+// A token refresh needs it: a sign-out can delete the session while the refresh
+// is waiting for the provider, and Put would bring it back. With a Store that
+// lacks it the refresh looks for the session just before Put, which leaves a
+// moment in between.
+type UpdateStore interface {
+	Store
+	// Update replaces the stored session with s, in one step. It returns
+	// ErrNotFound, and stores nothing, when the session is gone or has expired.
+	Update(ctx context.Context, s *Session) error
+}
+
 // LogoutStore is a Store that can end sessions on the accounts service's
 // instruction. A site needs it to honor a sign-out made at the accounts
 // service, which arrives as a back-channel logout token.
@@ -103,6 +115,18 @@ func (s *MemoryStore) Get(_ context.Context, id string) (*Session, error) {
 func (s *MemoryStore) Put(_ context.Context, sess *Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cp := *sess
+	s.m[sess.ID] = &cp
+	return nil
+}
+
+// Update implements UpdateStore.
+func (s *MemoryStore) Update(_ context.Context, sess *Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old, ok := s.m[sess.ID]; !ok || old.Expired() {
+		return ErrNotFound
+	}
 	cp := *sess
 	s.m[sess.ID] = &cp
 	return nil

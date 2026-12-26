@@ -43,9 +43,15 @@ environment itself.
 | `OldKeys` | Earlier keys, tried when `Key` does not open a row. See rotation below. |
 | `Table` | The table, optionally schema-qualified (`app.sessions`). Defaults to `portiko_rp_sessions`. Lowercase letters, digits and `_` only. |
 
-The store implements `session.LogoutStore` and `session.ProfileStore`, so
-back-channel logout and pushed profile changes work as they do with the memory
-store.
+The store implements `session.UpdateStore`, `session.LogoutStore` and
+`session.ProfileStore`, so signing out during a token refresh, back-channel
+logout and pushed profile changes work as they do with the memory store.
+
+A site with a store of its own should implement all three. `Update` is `Put`
+that never creates: `UPDATE … WHERE id = … AND expires_at > now()`, and
+`session.ErrNotFound` when it changed no row. Without it, a sign-out that lands
+in the moment before a refresh is stored can be undone, until the next refresh
+is refused, at most about 15 minutes later.
 
 ## What is stored
 

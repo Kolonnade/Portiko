@@ -546,6 +546,18 @@ func (c *Client) refresh(ctx context.Context, sess *session.Session) error {
 	if next := time.Now().Add(sessionTTL); next.After(sess.ExpiresAt) {
 		sess.ExpiresAt = next
 	}
+	return c.updateSession(ctx, sess)
+}
+
+// updateSession stores a refreshed session, unless a sign-out ended it while
+// the provider was answering.
+func (c *Client) updateSession(ctx context.Context, sess *session.Session) error {
+	if s, ok := c.cfg.Sessions.(session.UpdateStore); ok {
+		return s.Update(ctx, sess)
+	}
+	if _, err := c.cfg.Sessions.Get(ctx, sess.ID); err != nil {
+		return err
+	}
 	return c.cfg.Sessions.Put(ctx, sess)
 }
 

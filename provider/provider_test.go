@@ -467,10 +467,28 @@ type site struct {
 	sessions *session.MemoryStore
 	secret   string
 	clientID string
+	// afterToken, when set, runs once the provider has answered the site's
+	// token request and before the site has seen the answer.
+	afterToken atomic.Pointer[func()]
+}
+
+// RoundTrip is the site's own connection to the provider.
+func (s *site) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if f := s.afterToken.Load(); f != nil && strings.HasSuffix(r.URL.Path, "/oauth/token") {
+		(*f)()
+	}
+	return resp, err
 }
 
 // newSite starts a real Portiko relying party registered with the provider.
 func (h *harness) newSite(clientID string, edit ...func(*store.Client)) *site {
+	h.t.Helper()
+	return h.newSiteWith(clientID, func(m *session.MemoryStore) session.Store { return m }, edit...)
+}
+
+// newSiteWith is newSite with the store the relying party sees made by wrap.
+func (h *harness) newSiteWith(clientID string, wrap func(*session.MemoryStore) session.Store, edit ...func(*store.Client)) *site {
 	h.t.Helper()
 	ctx := context.Background()
 	srv := httptest.NewUnstartedServer(nil)
@@ -489,8 +507,9 @@ func (h *harness) newSite(clientID string, edit ...func(*store.Client)) *site {
 	}
 	kit, err := rp.New(ctx, rp.Config{
 		Issuer: h.srv.URL, ClientID: clientID, ClientSecret: s.secret,
-		RedirectURL: u + "/auth/callback", Sessions: s.sessions,
-		Scopes: []string{"profile"}, Insecure: true, CookieKey: bytes.Repeat([]byte("k"), 32),
+		RedirectURL: u + "/auth/callback", Sessions: wrap(s.sessions),
+		HTTPClient: &http.Client{Transport: s, Timeout: 10 * time.Second},
+		Scopes:     []string{"profile"}, Insecure: true, CookieKey: bytes.Repeat([]byte("k"), 32),
 	})
 	if err != nil {
 		h.t.Fatalf("relying party: %v", err)
@@ -1040,6 +1059,57 @@ func TestSignOutReachesSitesThroughBackchannelLogout(t *testing.T) {
 	_ = h.db.Pool().QueryRow(ctx, `SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL`).Scan(&live)
 	if live != 0 {
 		t.Errorf("%d refresh tokens survived sign-out", live)
+	}
+}
+
+// A sign-out that reaches the site while it is refreshing that session must
+// still end it: the refresh must not write the session back.
+func TestSignOutDuringRefreshEndsTheSession(t *testing.T) {
+	for name, wrap := range map[string]func(*session.MemoryStore) session.Store{
+		"store with Update": func(m *session.MemoryStore) session.Store { return m },
+		"store without Update": func(m *session.MemoryStore) session.Store {
+			return struct{ session.LogoutStore }{m}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.register("midrefresh@example.com")
+			s := h.newSiteWith("notes", wrap)
+			ctx := context.Background()
+			if err := h.db.SetBackchannelLogoutURI(ctx, s.clientID, s.url+"/auth/backchannel-logout"); err != nil {
+				t.Fatal(err)
+			}
+			resp, _ := h.client.Get(s.url + "/")
+			resp.Body.Close()
+			sess := h.siteSession(s)
+			sess.AccessExpiry = time.Now().Add(-time.Minute)
+			if err := s.sessions.Put(ctx, sess); err != nil {
+				t.Fatal(err)
+			}
+
+			ended := false
+			signOut := func() {
+				s.afterToken.Store(nil)
+				h.post("/accounts/v1/logout", nil).Body.Close()
+				_, err := s.sessions.Get(ctx, sess.ID)
+				ended = err != nil
+			}
+			s.afterToken.Store(&signOut)
+			r, err := h.client.Get(s.url + "/api/me")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			if !ended {
+				t.Fatal("the sign-out did not reach the site during the refresh")
+			}
+			if r.StatusCode != http.StatusUnauthorized {
+				t.Errorf("the request that was refreshing: %d, want 401", r.StatusCode)
+			}
+			if _, err := s.sessions.Get(ctx, sess.ID); err == nil {
+				t.Error("the refresh brought back a session that had been signed out")
+			}
+		})
 	}
 }
 

@@ -1,8 +1,9 @@
 // Package pgstore is a session.Store in PostgreSQL, so a site's sessions
 // survive a restart and are shared by every replica.
 //
-// It implements session.LogoutStore and session.ProfileStore as well, so
-// back-channel logout and pushed profile changes keep working.
+// It implements session.UpdateStore, session.LogoutStore and
+// session.ProfileStore as well, so a sign-out during a token refresh,
+// back-channel logout and pushed profile changes work.
 //
 // Nothing a session holds is stored in the clear. The session id (the cookie's
 // value) is stored only as a SHA-256 hash, so a copy of the table cannot be
@@ -56,8 +57,8 @@ type Config struct {
 	Table string
 }
 
-// Store is a session.Store, session.LogoutStore and session.ProfileStore in
-// PostgreSQL.
+// Store is a session.Store, session.UpdateStore, session.LogoutStore and
+// session.ProfileStore in PostgreSQL.
 type Store struct {
 	pool  *pgxpool.Pool
 	seal  cipher.AEAD
@@ -66,6 +67,7 @@ type Store struct {
 }
 
 var (
+	_ session.UpdateStore  = (*Store)(nil)
 	_ session.LogoutStore  = (*Store)(nil)
 	_ session.ProfileStore = (*Store)(nil)
 )
@@ -187,6 +189,14 @@ func (s *Store) sealRow(idHash string, v sealed) ([]byte, error) {
 	return s.seal.Seal(nonce, nonce, plain, []byte(idHash)), nil
 }
 
+func (s *Store) sealSession(idHash string, sess *session.Session) ([]byte, error) {
+	return s.sealRow(idHash, sealed{
+		Email: sess.Email, Name: sess.Name, Avatar: sess.Avatar,
+		AccessToken: sess.AccessToken, RefreshToken: sess.RefreshToken, IDToken: sess.IDToken,
+		AccessExpiry: sess.AccessExpiry,
+	})
+}
+
 func (s *Store) openRow(idHash string, blob []byte) (sealed, error) {
 	var v sealed
 	for _, a := range s.open {
@@ -236,11 +246,7 @@ func (s *Store) Get(ctx context.Context, id string) (*session.Session, error) {
 // Put implements session.Store: it creates the session or replaces it.
 func (s *Store) Put(ctx context.Context, sess *session.Session) error {
 	h := hashID(sess.ID)
-	blob, err := s.sealRow(h, sealed{
-		Email: sess.Email, Name: sess.Name, Avatar: sess.Avatar,
-		AccessToken: sess.AccessToken, RefreshToken: sess.RefreshToken, IDToken: sess.IDToken,
-		AccessExpiry: sess.AccessExpiry,
-	})
+	blob, err := s.sealSession(h, sess)
 	if err != nil {
 		return err
 	}
@@ -252,6 +258,28 @@ func (s *Store) Put(ctx context.Context, sess *session.Session) error {
 		        sealed = EXCLUDED.sealed, expires_at = EXCLUDED.expires_at, updated_at = now()`,
 		h, sess.Subject, sess.SID, sess.ProfileVersion, blob, sess.ExpiresAt)
 	return err
+}
+
+// Update implements session.UpdateStore: it replaces the session, and never
+// creates it.
+func (s *Store) Update(ctx context.Context, sess *session.Session) error {
+	h := hashID(sess.ID)
+	blob, err := s.sealSession(h, sess)
+	if err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE `+s.table+`
+		    SET subject = $2, sid = $3, profile_version = $4, sealed = $5, expires_at = $6, updated_at = now()
+		  WHERE id_hash = $1 AND expires_at > now()`,
+		h, sess.Subject, sess.SID, sess.ProfileVersion, blob, sess.ExpiresAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return session.ErrNotFound
+	}
+	return nil
 }
 
 // Delete implements session.Store.

@@ -280,3 +280,47 @@ func TestKeys(t *testing.T) {
 		t.Errorf("a swapped sealed value opened: %v", err)
 	}
 }
+
+// Update writes a session that exists and never brings back one that was
+// deleted or has expired.
+func TestUpdateNeverCreates(t *testing.T) {
+	s, _, _ := newStore(t, key(1))
+	ctx := context.Background()
+	sess := sample("c", "alice", "sid-1")
+	if err := s.Update(ctx, sess); err != session.ErrNotFound {
+		t.Errorf("Update of an unknown session: %v", err)
+	}
+	if err := s.Put(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	sess.AccessToken, sess.SID, sess.ProfileVersion = "rotated", "sid-2", 11
+	sess.ExpiresAt = sess.ExpiresAt.Add(time.Hour)
+	if err := s.Update(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ctx, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AccessToken != "rotated" || got.SID != "sid-2" || got.ProfileVersion != 11 || !got.ExpiresAt.Equal(sess.ExpiresAt) {
+		t.Errorf("after Update: %+v", got)
+	}
+	if n, err := s.DeleteForLogout(ctx, "alice", "sid-2"); err != nil || n != 1 {
+		t.Fatalf("DeleteForLogout = %d, %v", n, err)
+	}
+	if err := s.Update(ctx, sess); err != session.ErrNotFound {
+		t.Errorf("Update after a sign-out: %v", err)
+	}
+	if _, err := s.Get(ctx, "c"); err != session.ErrNotFound {
+		t.Errorf("Update brought the session back: %v", err)
+	}
+	old := sample("old", "alice", "")
+	old.ExpiresAt = time.Now().Add(-time.Minute)
+	if err := s.Put(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	old.ExpiresAt = time.Now().Add(time.Hour)
+	if err := s.Update(ctx, old); err != session.ErrNotFound {
+		t.Errorf("Update of an expired session: %v", err)
+	}
+}
