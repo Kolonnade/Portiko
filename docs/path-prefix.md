@@ -48,7 +48,8 @@ is unchanged: renaming it would sign out every root-mounted deployment's
 people, and the path already keeps it apart. At the root the path stays `/`.
 
 A relying party's own cookies (`accounts_rp_session`, `portiko_rp_flow`) belong
-to the site and stay at `Path=/`.
+to the site and stay at `Path=/`. With `HostCookies` they have the `__Host-`
+prefix; see [rp-sessions](rp-sessions.md#cookies-other-subdomains-cannot-set).
 
 ## Caveats
 

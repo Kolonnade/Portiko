@@ -54,6 +54,26 @@ that never creates: `UPDATE … WHERE id = … AND expires_at > now()`, and
 in the moment before a refresh is stored can be undone, until the next refresh
 is refused, at most about 15 minutes later.
 
+## Cookies other subdomains cannot set
+
+Any host under `example.com` can set a cookie for all of `example.com`, and a
+site cannot tell it from its own. A hostile or hacked `other.example.com` could
+so give a visitor of `site.example.com` a session of someone else's account.
+
+`HostCookies: true` in `rp.Config` gives the session cookie, and the one that
+carries a sign-in, the `__Host-` prefix, which browsers accept only from the
+host itself. (`state` and `pkce`, two more short-lived cookies, keep their
+names: a sign-in needs the prefixed one as well.) Turn it on for every site
+served over HTTPS, in this order:
+
+1. Where the site reads the cookie itself, replace
+   `r.Cookie(session.CookieName)` with `client.SessionCookie(r)`.
+2. Set `HostCookies: true`. The cookie is then `__Host-accounts_rp_session`, and
+   the old one is ignored. People sign in again, usually without a prompt while
+   they are signed in at the provider. A sign-in that is under way fails once.
+
+With `Insecure` it does nothing, because the prefix needs HTTPS.
+
 ## What is stored
 
 | Column | Contents |

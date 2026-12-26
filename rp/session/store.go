@@ -195,8 +195,15 @@ func NewID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// CookieName is the relying party's session cookie.
+// CookieName is the relying party's session cookie, unless the site sets
+// rp.Config.HostCookies. Read the cookie with (*rp.Client).SessionCookie, which
+// knows which name is in use.
 const CookieName = "accounts_rp_session"
+
+// HostCookieName is the session cookie of a site that sets
+// rp.Config.HostCookies. Browsers accept a __Host- cookie only from the host
+// itself, over HTTPS, so another subdomain cannot set one for this site.
+const HostCookieName = "__Host-" + CookieName
 
 // SetCookie writes the session cookie.
 //
@@ -204,8 +211,14 @@ const CookieName = "accounts_rp_session"
 // redirect back from the accounts service, breaking sign-in on the very first
 // hop. Lax still blocks cross-site POSTs, which is the case that matters.
 func SetCookie(w http.ResponseWriter, id string, expires time.Time, secure bool) {
+	SetCookieNamed(w, CookieName, id, expires, secure)
+}
+
+// SetCookieNamed is SetCookie for a cookie called name. A __Host- name needs
+// secure.
+func SetCookieNamed(w http.ResponseWriter, name, id string, expires time.Time, secure bool) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
+		Name:     name,
 		Value:    id,
 		Path:     "/",
 		Expires:  expires,
@@ -216,9 +229,12 @@ func SetCookie(w http.ResponseWriter, id string, expires time.Time, secure bool)
 }
 
 // ClearCookie expires the session cookie.
-func ClearCookie(w http.ResponseWriter, secure bool) {
+func ClearCookie(w http.ResponseWriter, secure bool) { ClearCookieNamed(w, CookieName, secure) }
+
+// ClearCookieNamed is ClearCookie for a cookie called name.
+func ClearCookieNamed(w http.ResponseWriter, name string, secure bool) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
+		Name:     name,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,

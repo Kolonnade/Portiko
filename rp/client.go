@@ -58,6 +58,15 @@ type Config struct {
 	// redirect: its state, PKCE verifier and nonce. At least 32 bytes, and the
 	// same on every replica of the site.
 	CookieKey []byte
+	// HostCookies gives the session and sign-in cookies the __Host- prefix, so
+	// another subdomain of the site's domain cannot set them and sign a visitor
+	// in to someone else's account. Recommended for every site served over
+	// HTTPS; it does nothing with Insecure, because the prefix needs HTTPS.
+	//
+	// It is off by default because it renames the session cookie. Before turning
+	// it on, replace every use of session.CookieName with SessionCookie. Turning
+	// it on ends the site's current sessions, and people sign in again.
+	HostCookies bool
 	// OnSignIn runs once per sign-in, after the tokens verify and before the
 	// browser is redirected on. This is where a site provisions its own record
 	// for the person; an error fails the sign-in rather than leaving a session
@@ -70,10 +79,12 @@ type Client struct {
 	cfg     Config
 	rp      zrp.RelyingParty
 	cookies *httphelper.CookieHandler
-	keys    *verify.KeySet
-	issuer  string
-	version protocol.Version
-	flight  singleflight.Group
+	// The names of the session cookie and of the cookie that carries a sign-in.
+	sessionName, flowName string
+	keys                  *verify.KeySet
+	issuer                string
+	version               protocol.Version
+	flight                singleflight.Group
 }
 
 const (
@@ -154,8 +165,12 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rp: %w", err)
 	}
+	sessionName, flowName := session.CookieName, flowCookie
+	if cfg.HostCookies && !cfg.Insecure {
+		sessionName, flowName = session.HostCookieName, "__Host-"+flowCookie
+	}
 	return &Client{
-		cfg: cfg, rp: relyingParty, cookies: cookies,
+		cfg: cfg, rp: relyingParty, cookies: cookies, sessionName: sessionName, flowName: flowName,
 		keys: verify.NewKeySet(disc.JwksURI, cfg.HTTPClient), issuer: issuer, version: version,
 	}, nil
 }
@@ -177,6 +192,12 @@ func negotiate(ctx context.Context, hc *http.Client, issuer string) (protocol.Ve
 			issuer, protocol.VersionMin, protocol.VersionMax, err)
 	}
 	return v, nil
+}
+
+// SessionCookie returns the request's session cookie, or http.ErrNoCookie. It
+// says only that the browser sent one, not that anyone is signed in.
+func (c *Client) SessionCookie(r *http.Request) (*http.Cookie, error) {
+	return r.Cookie(c.sessionName)
 }
 
 // Version reports the negotiated protocol version.
@@ -232,7 +253,7 @@ func (c *Client) startSignIn(w http.ResponseWriter, r *http.Request, f flowState
 	}
 	f.State, f.Nonce = state, nonce
 	flow, _ := json.Marshal(f)
-	if err := c.cookies.SetCookie(w, flowCookie, string(flow)); err != nil {
+	if err := c.cookies.SetCookie(w, c.flowName, string(flow)); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -250,13 +271,13 @@ func (c *Client) startSignIn(w http.ResponseWriter, r *http.Request, f flowState
 // verifies both tokens, and establishes a local session.
 func (c *Client) CallbackHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := c.cookies.CheckCookie(r, flowCookie)
+		raw, err := c.cookies.CheckCookie(r, c.flowName)
 		var flow flowState
 		if err != nil || json.Unmarshal([]byte(raw), &flow) != nil || flow.State == "" || flow.State != r.URL.Query().Get("state") {
 			http.Error(w, "sign-in failed: unknown or expired sign-in", http.StatusBadRequest)
 			return
 		}
-		c.cookies.DeleteCookie(w, flowCookie)
+		c.cookies.DeleteCookie(w, c.flowName)
 		// The provider gave up on this sign-in, typically because the person
 		// took longer than it keeps a request. Start again, once, with the same
 		// destination: the person is usually signed in at the provider by now,
@@ -314,7 +335,7 @@ func (c *Client) finishSignIn(w http.ResponseWriter, r *http.Request, tokens *oi
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	session.SetCookie(w, id, sess.ExpiresAt, !c.cfg.Insecure)
+	session.SetCookieNamed(w, c.sessionName, id, sess.ExpiresAt, !c.cfg.Insecure)
 	http.Redirect(w, r, returnTo, http.StatusFound)
 }
 
@@ -329,10 +350,10 @@ func (c *Client) verifyAccess(ctx context.Context, token string) (*verify.Claims
 // every other one.
 func (c *Client) LogoutHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ck, err := r.Cookie(session.CookieName); err == nil {
+		if ck, err := c.SessionCookie(r); err == nil {
 			_ = c.cfg.Sessions.Delete(r.Context(), ck.Value)
 		}
-		session.ClearCookie(w, !c.cfg.Insecure)
+		session.ClearCookieNamed(w, c.sessionName, !c.cfg.Insecure)
 		http.Redirect(w, r, "/", http.StatusFound)
 	})
 }
@@ -362,7 +383,7 @@ func (c *Client) EndSessionHandler(after string) http.Handler {
 	after = localPath(after)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ended := false
-		if ck, err := r.Cookie(session.CookieName); err == nil {
+		if ck, err := c.SessionCookie(r); err == nil {
 			if sess, err := c.cfg.Sessions.Get(r.Context(), ck.Value); err == nil && sess.IDToken != "" {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), endSessionTimeout)
 				if _, err := zrp.EndSession(ctx, c.rp, sess.IDToken, "", "", "", nil); err != nil {
@@ -373,7 +394,7 @@ func (c *Client) EndSessionHandler(after string) http.Handler {
 			}
 			_ = c.cfg.Sessions.Delete(r.Context(), ck.Value)
 		}
-		session.ClearCookie(w, !c.cfg.Insecure)
+		session.ClearCookieNamed(w, c.sessionName, !c.cfg.Insecure)
 		if !ended {
 			if to := c.frontChannelEndSession(after); to != "" {
 				http.Redirect(w, r, to, http.StatusFound)
@@ -447,7 +468,7 @@ func (c *Client) OptionalUser(next http.Handler) http.Handler {
 func (c *Client) requireUser(next http.Handler, anonymous http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		ck, err := r.Cookie(session.CookieName)
+		ck, err := c.SessionCookie(r)
 		if err != nil {
 			anonymous(w, r)
 			return
@@ -467,7 +488,7 @@ func (c *Client) requireUser(next http.Handler, anonymous http.HandlerFunc) http
 			sess = fresh
 			// The refresh slid the session's expiry; the cookie follows it. Set
 			// here, per request, because the refresh itself is shared.
-			session.SetCookie(w, sess.ID, sess.ExpiresAt, !c.cfg.Insecure)
+			session.SetCookieNamed(w, c.sessionName, sess.ID, sess.ExpiresAt, !c.cfg.Insecure)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKey{}, sess)))
 	})
