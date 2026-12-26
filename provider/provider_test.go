@@ -523,6 +523,10 @@ func (h *harness) newSiteWith(clientID string, wrap func(*session.MemoryStore) s
 		sess, _ := rp.SessionFrom(r.Context())
 		_, _ = io.WriteString(w, sess.Subject)
 	})))
+	mux.Handle("GET /picture", kit.OptionalUser(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = io.WriteString(w, "picture")
+	})))
 	mux.Handle("GET /{$}", kit.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, _ := rp.SessionFrom(r.Context())
 		_, _ = io.WriteString(w, sess.Name+"|"+sess.Avatar)
@@ -1347,6 +1351,35 @@ func TestActiveSessionSlides(t *testing.T) {
 	}
 	if live.Before(day31) {
 		t.Errorf("current refresh token expires %v, want about 30 days from now", live)
+	}
+}
+
+// A response that shared caches may store never carries someone's session
+// cookie. The session is still renewed.
+func TestRefreshLeavesPublicResponsesWithoutTheCookie(t *testing.T) {
+	h := newHarness(t)
+	h.register("cached@example.com")
+	s := h.newSite("cached")
+	resp, _ := h.client.Get(s.url + "/")
+	resp.Body.Close()
+
+	for path, renewed := range map[string]bool{"/picture": false, "/api/me": true} {
+		sess := h.siteSession(s)
+		sess.AccessExpiry = time.Now().Add(-time.Minute)
+		if err := s.sessions.Put(context.Background(), sess); err != nil {
+			t.Fatal(err)
+		}
+		r, err := h.client.Get(s.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || (sessionCookie(r) != nil) != renewed {
+			t.Errorf("%s: %d, cookie %v; want a cookie: %v", path, r.StatusCode, sessionCookie(r), renewed)
+		}
+		if !h.siteSession(s).AccessExpiry.After(time.Now()) {
+			t.Errorf("%s did not refresh the tokens", path)
+		}
 	}
 }
 

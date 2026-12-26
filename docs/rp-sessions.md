@@ -98,6 +98,14 @@ end of session, deactivation), or their refresh tokens are revoked. The window
 counts from the last refresh rather than the last request, so a visitor can
 lose up to one access-token lifetime of it.
 
+The renewed cookie goes on whatever response the refresh happened to land on.
+The library keeps it out of shared caches: a response the handler marks
+`public`, or gives a `max-age` or `s-maxage` without `private`, goes out without
+the cookie, which is then renewed at the next refresh. One that says neither is
+marked `private`. Only `Cache-Control` counts: a CDN told to cache by its own
+rules, or by a header such as `CDN-Cache-Control`, must be told to leave
+responses with `Set-Cookie` alone.
+
 ## Pruning
 
 `Get` never returns an expired session. Expired rows stay in the table until

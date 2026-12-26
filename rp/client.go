@@ -496,6 +496,11 @@ func (c *Client) requireUser(next http.Handler, anonymous http.HandlerFunc) http
 			// The refresh slid the session's expiry; the cookie follows it. Set
 			// here, per request, because the refresh itself is shared.
 			session.SetCookieNamed(w, c.sessionName, sess.ID, sess.ExpiresAt, !c.cfg.Insecure)
+			if set := w.Header()["Set-Cookie"]; len(set) > 0 {
+				rw, renewal := renewCookie(w, set[len(set)-1])
+				defer renewal.settle()
+				w = rw
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKey{}, sess)))
 	})
