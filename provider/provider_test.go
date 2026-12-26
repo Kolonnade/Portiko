@@ -1113,6 +1113,68 @@ func TestSignOutDuringRefreshEndsTheSession(t *testing.T) {
 	}
 }
 
+// A code issued before a sign-out is worth nothing after it.
+func TestCodeEndsWithItsSession(t *testing.T) {
+	for _, path := range []string{"/accounts/v1/logout", "/accounts/v1/logout/all"} {
+		t.Run(path, func(t *testing.T) {
+			h := newHarness(t)
+			h.register("code@example.com")
+			s := h.newSite("notes")
+			for _, scope := range []string{"openid offline_access", "openid"} {
+				h.loginOK("code@example.com")
+				loc, _ := h.authorize(s.clientID, s.url+"/auth/callback", scope, nil)
+				if loc == nil || loc.Query().Get("code") == "" {
+					t.Fatalf("no code: %v", loc)
+				}
+				h.post(path, map[string]any{"account": 0}).Body.Close()
+				status, out := h.token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")},
+					"redirect_uri": {s.url + "/auth/callback"}, "code_verifier": {testVerifier},
+					"client_id": {s.clientID}, "client_secret": {s.secret}})
+				if status != http.StatusBadRequest || out["error"] != "invalid_grant" {
+					t.Errorf("%s: redeemed after the sign-out: %d %v", scope, status, out["error"])
+				}
+			}
+			var live int
+			_ = h.db.Pool().QueryRow(context.Background(), `SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL`).Scan(&live)
+			if live != 0 {
+				t.Errorf("%d refresh tokens are live", live)
+			}
+		})
+	}
+}
+
+// A sign-out that reaches the site while it is completing a sign-in ends it.
+func TestSignOutDuringSignInEndsTheSession(t *testing.T) {
+	for _, path := range []string{"/accounts/v1/logout", "/accounts/v1/logout/all"} {
+		t.Run(path, func(t *testing.T) {
+			h := newHarness(t)
+			h.register("midsignin@example.com")
+			s := h.newSite("notes")
+			if err := h.db.SetBackchannelLogoutURI(context.Background(), s.clientID, s.url+"/auth/backchannel-logout"); err != nil {
+				t.Fatal(err)
+			}
+			signOut := func() {
+				s.afterToken.Store(nil)
+				h.post(path, map[string]any{"account": 0}).Body.Close()
+			}
+			s.afterToken.Store(&signOut)
+			resp, err := h.client.Get(s.url + "/auth/login")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if s.afterToken.Load() != nil {
+				t.Fatal("the site never asked for tokens")
+			}
+			api, _ := h.client.Get(s.url + "/api/me")
+			api.Body.Close()
+			if api.StatusCode != http.StatusUnauthorized {
+				t.Errorf("signed in after the sign-out: %d, want 401", api.StatusCode)
+			}
+		})
+	}
+}
+
 func TestProfileChangeReachesSitesThroughPushedEvent(t *testing.T) {
 	h := newHarness(t)
 	h.register("push@example.com")

@@ -85,6 +85,7 @@ type Client struct {
 	issuer                string
 	version               protocol.Version
 	flight                singleflight.Group
+	ended                 endedSessions
 }
 
 const (
@@ -333,6 +334,11 @@ func (c *Client) finishSignIn(w http.ResponseWriter, r *http.Request, tokens *oi
 	}
 	if err := c.cfg.Sessions.Put(ctx, sess); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if c.ended.covers(claims) {
+		_ = c.cfg.Sessions.Delete(ctx, id)
+		http.Error(w, "sign-in failed: this account was signed out in the meantime", http.StatusUnauthorized)
 		return
 	}
 	session.SetCookieNamed(w, c.sessionName, id, sess.ExpiresAt, !c.cfg.Insecure)

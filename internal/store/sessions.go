@@ -178,6 +178,14 @@ func (d *DB) SessionBySID(ctx context.Context, sid string) (*Session, error) {
 		`SELECT `+sessionColumns+` FROM sso_sessions WHERE sid = $1 AND expires_at > now()`, sid))
 }
 
+// SessionExists reports whether a session has not been signed out. Unlike
+// SessionBySID it does not ask whether it has expired.
+func (d *DB) SessionExists(ctx context.Context, sid string) (bool, error) {
+	var ok bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sso_sessions WHERE sid = $1)`, sid).Scan(&ok)
+	return ok, err
+}
+
 // SetDefaultSession makes one of the browser's accounts its default.
 func (d *DB) SetDefaultSession(ctx context.Context, browserToken string, ordinal int) error {
 	tag, err := d.pool.Exec(ctx,

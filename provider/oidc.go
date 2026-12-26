@@ -147,7 +147,22 @@ func (s *storage) DeleteAuthRequest(ctx context.Context, id string) error {
 
 // ----------------------------------------------------------------- tokens
 
+// errSessionEnded answers a code whose person signed out before the site
+// redeemed it.
+func errSessionEnded() error {
+	return oidc.ErrInvalidGrant().WithDescription("the session behind this code has ended")
+}
+
 func (s *storage) CreateAccessToken(ctx context.Context, request op.TokenRequest) (string, time.Time, error) {
+	if r, ok := request.(*authRequest); ok && r.SID != "" {
+		live, err := s.db.SessionExists(ctx, r.SID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if !live {
+			return "", time.Time{}, errSessionEnded()
+		}
+	}
 	return accessTokenID(request.GetScopes()), time.Now().Add(AccessTokenTTL), nil
 }
 
@@ -177,6 +192,9 @@ func (s *storage) CreateAccessAndRefreshTokens(ctx context.Context, request op.T
 			ClientID: r.ClientID, UserID: *r.UserID, Scopes: r.Scopes,
 			SID: r.SID, AuthTime: r.AuthTime, AMR: r.AMR,
 		})
+		if errors.Is(err, store.ErrSessionEnded) {
+			return "", "", time.Time{}, errSessionEnded()
+		}
 		return id, token, exp, err
 	case *refreshTokenRequest:
 		token, err := s.db.RotateRefreshToken(ctx, current, store.RefreshToken{

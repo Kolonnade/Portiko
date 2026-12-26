@@ -37,17 +37,40 @@ const RefreshReuseGrace = 30 * time.Second
 // the grace window. The whole family has been revoked by then.
 var ErrRefreshReused = errors.New("store: refresh token reused")
 
+// ErrSessionEnded is returned for a grant whose browser session is gone.
+var ErrSessionEnded = errors.New("store: the session behind this grant has ended")
+
 // CreateRefreshToken stores a token for a grant and returns its plaintext. An
 // empty FamilyID starts a new family.
+//
+// A grant that names a session needs that session to exist still. Its row is
+// locked until the token is stored, so a sign-out either comes first and the
+// grant is refused, or comes after and revokes the token.
 func (d *DB) CreateRefreshToken(ctx context.Context, rt RefreshToken) (string, error) {
 	token, err := RandomToken(32)
 	if err != nil {
 		return "", err
 	}
-	if err := d.insertRefresh(ctx, d.pool, token, rt); err != nil {
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
 		return "", err
 	}
-	return token, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	if rt.SID != "" {
+		var one int
+		err := tx.QueryRow(ctx,
+			`SELECT 1 FROM sso_sessions WHERE sid = $1 AND user_id = $2 FOR KEY SHARE`, rt.SID, rt.UserID).Scan(&one)
+		if errors.Is(norm(err), ErrNotFound) {
+			return "", ErrSessionEnded
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := d.insertRefresh(ctx, tx, token, rt); err != nil {
+		return "", err
+	}
+	return token, tx.Commit(ctx)
 }
 
 func (d *DB) insertRefresh(ctx context.Context, q queryExecer, token string, rt RefreshToken) error {

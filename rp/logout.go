@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/Kolonnade/Portiko/protocol"
@@ -39,12 +41,63 @@ func (c *Client) BackchannelLogoutHandler() http.Handler {
 			http.Error(w, "invalid logout token", http.StatusBadRequest)
 			return
 		}
+		// Noted before the sessions are deleted: finishSignIn stores its session
+		// and then looks here, so one of the two always sees the other.
+		c.ended.add(claims)
 		if _, err := store.DeleteForLogout(r.Context(), claims.Subject, claims.SessionID); err != nil {
 			http.Error(w, "could not end sessions", http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+// endedMemory is how long a logout is remembered: longer than a sign-in takes
+// from receiving its tokens to storing its session.
+const endedMemory = 10 * time.Minute
+
+// endedSessions remembers recent logouts in this process, for sign-ins that had
+// their tokens but had not stored a session when the logout arrived.
+type endedSessions struct {
+	mu   sync.Mutex
+	list []endedSession
+}
+
+type endedSession struct {
+	subject, sid string
+	issued       int64 // the logout token's iat
+	seen         time.Time
+}
+
+func (e *endedSessions) add(claims *verify.Claims) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	e.list = slices.DeleteFunc(e.list, func(x endedSession) bool { return now.Sub(x.seen) > endedMemory })
+	e.list = append(e.list, endedSession{claims.Subject, claims.SessionID, issuedAt(claims), now})
+}
+
+// covers reports whether a logout ended the session these claims came from. A
+// logout for one session matches on its sid, which is never used again. One for
+// all of the subject's sessions covers only tokens issued up to then, so
+// signing in again right away works.
+func (e *endedSessions) covers(claims *verify.Claims) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.ContainsFunc(e.list, func(x endedSession) bool {
+		if x.subject != claims.Subject {
+			return false
+		}
+		if x.sid != "" && claims.SessionID != "" {
+			return x.sid == claims.SessionID
+		}
+		return issuedAt(claims) <= x.issued
+	})
+}
+
+func issuedAt(claims *verify.Claims) int64 {
+	iat, _ := claims.Raw[protocol.ClaimIssuedAt].(float64)
+	return int64(iat)
 }
 
 // verifyLogoutToken checks a logout token with the same signature, issuer and
