@@ -361,7 +361,8 @@ func TestPasskeysPageRendersUnderEachPrefix(t *testing.T) {
 			h.addPasskey("page@example.com", "Phone <b>", iCloudAAGUID)
 
 			// html/template writes a slash inside a script string as \/.
-			page := strings.ReplaceAll(bodyString(t, h.get("/u/0/passkeys")), `\/`, "/")
+			served := bodyString(t, h.get("/u/0/passkeys"))
+			page := strings.ReplaceAll(served, `\/`, "/")
 			for _, want := range []string{
 				`href="` + prefix + `/u/0/"`,
 				`const BASE = '` + prefix + `/accounts/v1/passkeys'`,
@@ -397,7 +398,7 @@ func TestPasskeysPageRendersUnderEachPrefix(t *testing.T) {
 			}
 			if prefix == "" {
 				if os.Getenv("NODE_CHECK") != "" {
-					checkScripts(t, page)
+					checkScripts(t, served)
 				}
 			}
 		})
